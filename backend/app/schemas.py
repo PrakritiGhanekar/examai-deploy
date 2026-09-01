@@ -1,0 +1,344 @@
+from datetime import datetime
+from typing import Dict, List, Optional
+
+from pydantic import BaseModel, EmailStr, Field, model_validator
+
+from .models import Difficulty, QuestionType, Role, SessionStatus
+
+
+# ---------------------------------------------------------------------------
+# Auth
+# ---------------------------------------------------------------------------
+
+class LoginRequest(BaseModel):
+    email: EmailStr
+    password: str
+
+
+class UserOut(BaseModel):
+    id: int
+    email: str
+    name: str
+    role: Role
+
+    class Config:
+        from_attributes = True
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserOut
+
+
+# ---------------------------------------------------------------------------
+# Options (nested inside question create/update/out)
+# ---------------------------------------------------------------------------
+
+class OptionIn(BaseModel):
+    text: str
+    is_correct: bool = False
+
+
+class OptionOut(BaseModel):
+    id: int
+    text: str
+    is_correct: bool
+
+    class Config:
+        from_attributes = True
+
+
+# ---------------------------------------------------------------------------
+# Questions
+# ---------------------------------------------------------------------------
+
+class QuestionCreate(BaseModel):
+    subject: str
+    topic: Optional[str] = None
+    question_type: QuestionType
+    difficulty: Difficulty
+    prompt: str
+    # Optional so that a missing value is distinguishable from a provided one;
+    # image_upload questions must state their marks explicitly (see validator).
+    max_marks: Optional[float] = None
+    negative_marks: float = 0.0
+    model_answer: Optional[str] = None
+    image_url: Optional[str] = None
+    options: Optional[List[OptionIn]] = None
+
+    @model_validator(mode="after")
+    def validate_marks(self):
+        if self.question_type == QuestionType.image_upload and self.max_marks is None:
+            raise ValueError("image_upload questions must define max_marks.")
+        if self.max_marks is None:
+            self.max_marks = 1.0
+        if self.max_marks <= 0:
+            raise ValueError("max_marks must be greater than 0.")
+        if self.negative_marks < 0:
+            raise ValueError("negative_marks must be 0 or greater (it is a magnitude, not a signed value).")
+        return self
+
+    @model_validator(mode="after")
+    def validate_options_for_type(self):
+        needs_options = self.question_type in (QuestionType.mcq, QuestionType.multi_select)
+        if needs_options:
+            if not self.options or len(self.options) < 2:
+                raise ValueError(
+                    "mcq / multi_select questions need at least 2 options."
+                )
+            correct_count = sum(1 for o in self.options if o.is_correct)
+            if self.question_type == QuestionType.mcq and correct_count != 1:
+                raise ValueError("mcq questions must have exactly 1 correct option.")
+            if self.question_type == QuestionType.multi_select and correct_count < 1:
+                raise ValueError("multi_select questions need at least 1 correct option.")
+        else:
+            # short_answer / long_answer / image_upload shouldn't carry options
+            self.options = None
+        return self
+
+
+class QuestionUpdate(BaseModel):
+    subject: Optional[str] = None
+    topic: Optional[str] = None
+    difficulty: Optional[Difficulty] = None
+    prompt: Optional[str] = None
+    max_marks: Optional[float] = None
+    negative_marks: Optional[float] = None
+    model_answer: Optional[str] = None
+    image_url: Optional[str] = None
+    options: Optional[List[OptionIn]] = None
+    # question_type is intentionally not editable after creation — changing it
+    # would invalidate existing answers/options. Delete and recreate instead.
+
+
+class QuestionOut(BaseModel):
+    id: int
+    subject: str
+    topic: Optional[str]
+    question_type: QuestionType
+    difficulty: Difficulty
+    prompt: str
+    max_marks: float
+    negative_marks: float
+    model_answer: Optional[str]
+    image_url: Optional[str]
+    created_by: Optional[int]
+    created_at: datetime
+    updated_at: datetime
+    options: List[OptionOut] = []
+
+    class Config:
+        from_attributes = True
+
+
+class PaginatedQuestions(BaseModel):
+    total: int
+    limit: int
+    offset: int
+    items: List[QuestionOut]
+
+# ---------------------------------------------------------------------------
+# Exam configuration
+# ---------------------------------------------------------------------------
+
+def validate_exam_window(start, end, duration_minutes) -> None:
+    """
+    Shared by create and update: the exam window must be coherent with the
+    duration, or a student could be handed a paper they cannot finish in time.
+    Raises ValueError; callers surface it as a 422.
+    """
+    if start and end:
+        if end <= start:
+            raise ValueError("scheduled_end must be after scheduled_start.")
+        window_minutes = (end - start).total_seconds() / 60
+        if duration_minutes is not None and duration_minutes > window_minutes:
+            raise ValueError(
+                f"duration_minutes ({duration_minutes}) exceeds the scheduled window "
+                f"({window_minutes:.0f} minutes)."
+            )
+
+
+class SelectionRules(BaseModel):
+    """
+    How an exam picks its questions out of the bank, e.g.
+        {"difficulty": {"easy": 5, "medium": 3}, "question_type": {"mcq": 8}}
+    Both maps are optional, but if both are given their totals must agree —
+    otherwise the rules ask for two different paper sizes at once.
+    """
+
+    difficulty: Optional[Dict[Difficulty, int]] = None
+    question_type: Optional[Dict[QuestionType, int]] = None
+
+    @model_validator(mode="after")
+    def validate_counts(self):
+        if not self.difficulty and not self.question_type:
+            raise ValueError(
+                "selection_rules must specify difficulty counts, question_type counts, or both."
+            )
+
+        for label, mapping in (("difficulty", self.difficulty), ("question_type", self.question_type)):
+            for key, count in (mapping or {}).items():
+                if count < 1:
+                    raise ValueError(f"selection_rules.{label}.{key.value} must be at least 1.")
+
+        if self.difficulty and self.question_type:
+            by_difficulty = sum(self.difficulty.values())
+            by_type = sum(self.question_type.values())
+            if by_difficulty != by_type:
+                raise ValueError(
+                    f"selection_rules totals disagree: difficulty sums to {by_difficulty}, "
+                    f"question_type sums to {by_type}."
+                )
+        return self
+
+    def total_questions(self) -> int:
+        if self.difficulty:
+            return sum(self.difficulty.values())
+        return sum((self.question_type or {}).values())
+
+
+class ExamCreate(BaseModel):
+    title: str = Field(min_length=1)
+    subject: str = Field(min_length=1)
+    duration_minutes: int = Field(gt=0)
+    scheduled_start: Optional[datetime] = None
+    scheduled_end: Optional[datetime] = None
+
+    selection_rules: Optional[SelectionRules] = None
+    randomize_questions: bool = False
+
+    negative_marking_enabled: bool = False
+
+    webcam_monitoring_enabled: bool = True
+    gaze_sensitivity: float = Field(default=0.5, ge=0.0, le=1.0)
+    max_tab_switch_warnings: int = Field(default=3, ge=0)
+
+    @model_validator(mode="after")
+    def validate_config(self):
+        validate_exam_window(self.scheduled_start, self.scheduled_end, self.duration_minutes)
+        if self.randomize_questions and self.selection_rules is None:
+            raise ValueError(
+                "randomize_questions requires selection_rules — there is nothing to randomize from."
+            )
+        return self
+
+
+class ExamUpdate(BaseModel):
+    title: Optional[str] = Field(default=None, min_length=1)
+    subject: Optional[str] = Field(default=None, min_length=1)
+    duration_minutes: Optional[int] = Field(default=None, gt=0)
+    scheduled_start: Optional[datetime] = None
+    scheduled_end: Optional[datetime] = None
+
+    selection_rules: Optional[SelectionRules] = None
+    randomize_questions: Optional[bool] = None
+
+    negative_marking_enabled: Optional[bool] = None
+
+    webcam_monitoring_enabled: Optional[bool] = None
+    gaze_sensitivity: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    max_tab_switch_warnings: Optional[int] = Field(default=None, ge=0)
+    # is_published is intentionally not editable here — use the publish endpoints,
+    # which check that the exam is actually ready to be sat.
+
+
+class ExamOut(BaseModel):
+    id: int
+    title: str
+    subject: str
+    duration_minutes: int
+    scheduled_start: Optional[datetime]
+    scheduled_end: Optional[datetime]
+    selection_rules: Optional[SelectionRules]
+    randomize_questions: bool
+    negative_marking_enabled: bool
+    webcam_monitoring_enabled: bool
+    gaze_sensitivity: float
+    max_tab_switch_warnings: int
+    is_published: bool
+    created_by: Optional[int]
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class PaginatedExams(BaseModel):
+    total: int
+    limit: int
+    offset: int
+    items: List[ExamOut]
+
+
+# ---------------------------------------------------------------------------
+# Exam ↔ question attachment
+# ---------------------------------------------------------------------------
+
+class ExamQuestionIn(BaseModel):
+    question_id: int
+    order_index: int = Field(default=0, ge=0)
+    marks_override: Optional[float] = Field(default=None, gt=0)
+
+
+class ExamQuestionsSet(BaseModel):
+    questions: List[ExamQuestionIn]
+
+    @model_validator(mode="after")
+    def validate_no_duplicates(self):
+        ids = [q.question_id for q in self.questions]
+        duplicates = {i for i in ids if ids.count(i) > 1}
+        if duplicates:
+            raise ValueError(
+                f"question_id(s) {sorted(duplicates)} appear more than once in the paper."
+            )
+        return self
+
+
+class ExamQuestionOut(BaseModel):
+    id: int
+    question_id: int
+    order_index: int
+    marks_override: Optional[float]
+    question: QuestionOut
+
+    class Config:
+        from_attributes = True
+
+
+# ---------------------------------------------------------------------------
+# Exam access tokens / sessions
+# ---------------------------------------------------------------------------
+
+class ExamAccessTokenRequest(BaseModel):
+    # Students omit this (or set it to their own id). Admins and examiners
+    # must name the student they are admitting.
+    student_id: Optional[int] = None
+
+
+class ExamAccessTokenOut(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    exam_id: int
+    student_id: int
+    session_id: int
+    expires_at: datetime
+
+
+class ExamSessionOut(BaseModel):
+    """
+    Student-facing view of their own session. suspicion_score and the proctor
+    event log are deliberately absent — the spec requires students never see
+    them. Examiner-facing session views are a separate schema (Weeks 5-6).
+    """
+
+    id: int
+    exam_id: int
+    student_id: int
+    status: SessionStatus
+    started_at: Optional[datetime]
+    submitted_at: Optional[datetime]
+    session_token_expires_at: Optional[datetime]
+
+    class Config:
+        from_attributes = True

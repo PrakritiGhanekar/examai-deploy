@@ -1,0 +1,44 @@
+# Local development stack.
+#
+# Weeks 7-8 require a Docker Compose deployment for FastAPI + PostgreSQL +
+# Next.js. Only the database is defined so far — the `api` and `web` services
+# belong with that week's deployment work, and are sketched at the bottom.
+
+services:
+  db:
+    image: postgres:17
+    container_name: examai-postgres
+    environment:
+      POSTGRES_USER: examai
+      POSTGRES_PASSWORD: examai_dev_password  # dev only; use a secret in deployment
+      POSTGRES_DB: examai
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # Migrations must not start before the server accepts connections.
+      test: ["CMD-SHELL", "pg_isready -U examai -d examai"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pgdata:
+
+# Still to add in Weeks 7-8:
+#
+#   api:
+#     build: .
+#     environment:
+#       DATABASE_URL: postgresql+psycopg://examai:...@db:5432/examai
+#       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set this}
+#     depends_on:
+#       db:
+#         condition: service_healthy
+#     command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0"
+#
+#   web:
+#     build: ../examai
+#     environment:
+#       API_BASE_URL: http://api:8000

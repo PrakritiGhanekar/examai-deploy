@@ -1,0 +1,41 @@
+# ---- OS ----
+.DS_Store
+
+# ---- Python / FastAPI (backend/) ----
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ---- Node / Next.js (examai/) ----
+node_modules/
+.next/
+out/
+build/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+.vercel
+
+# ---- Secrets & local config ----
+.env
+.env.*
+!.env.example
+*.pem
+
+# ---- Data: contains real user rows (emails, password hashes). Never commit. ----
+*.db
+*.db.bak-*
+*.sqlite
+*.sqlite3
+
+# ---- Runtime artefacts ----
+uploads/
