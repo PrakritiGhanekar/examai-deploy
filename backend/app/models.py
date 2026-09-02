@@ -149,6 +149,13 @@ class Exam(Base):
     selection_rules = Column(JSON, nullable=True)
     randomize_questions = Column(Boolean, default=False, server_default=false(), nullable=False)  # per-student unique paper, seeded on student_id
 
+    # The platform's standard exam shape: exactly 20 questions for one subject,
+    # mixing all three question types. Opt-in and off by default, so short
+    # quizzes and single-topic drills are unaffected; when it is on, the
+    # 20-question rule is checked explicitly at publish rather than the paper
+    # being quietly truncated or padded to fit.
+    standard_paper = Column(Boolean, default=False, server_default=false(), nullable=False)
+
     negative_marking_enabled = Column(Boolean, default=False, server_default=false(), nullable=False)
 
     # Proctoring settings, applied per exam
@@ -271,3 +278,56 @@ class ProctorEvent(Base):
     occurred_at = Column(DateTime, default=datetime.utcnow)
 
     session = relationship("ExamSession", back_populates="proctor_events")
+
+# ---------------------------------------------------------------------------
+# 10. registration_codes  (admin-issued invites; one code creates one account)
+# ---------------------------------------------------------------------------
+
+class RegistrationCode(Base):
+    """
+    An admin generates a code and reads it out to the student, who redeems it
+    at /auth/register.
+
+    The code is stored in plain text, unlike exam session tokens, which are
+    stored as a sha256. That is a deliberate difference: an exam token
+    authenticates an in-flight sitting and is never meant to be read by a
+    human, whereas this code exists precisely so an admin can re-read it off
+    the dashboard and dictate it to a student. Hashing it would mean the code
+    could be displayed exactly once, at creation, and an admin who lost it
+    would have to issue a new one. The exposure is small and bounded: a code
+    is single-use, expires, and grants only the role it names — it is an
+    invite, not a credential for an existing account.
+    """
+
+    __tablename__ = "registration_codes"
+
+    id = Column(Integer, primary_key=True, index=True)
+    code = Column(String, unique=True, index=True, nullable=False)
+    role_granted = Column(Enum(Role), nullable=False, default=Role.student)
+
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    expires_at = Column(DateTime, nullable=True)  # null = never expires
+
+    # used_by being non-null is what makes a code spent. The single-use rule is
+    # enforced by a conditional UPDATE ... WHERE used_by IS NULL, so two
+    # concurrent registrations cannot both claim it.
+    used_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    used_at = Column(DateTime, nullable=True)
+
+    # Two foreign keys into users, so each relationship has to name its own.
+    created_by_user = relationship("User", foreign_keys=[created_by])
+    used_by_user = relationship("User", foreign_keys=[used_by])
+
+    # Read by RegistrationCodeOut so the admin list can show state directly.
+    @property
+    def is_used(self) -> bool:
+        return self.used_by is not None
+
+    @property
+    def is_expired(self) -> bool:
+        return self.expires_at is not None and self.expires_at <= datetime.utcnow()
+
+    @property
+    def used_by_name(self):
+        return self.used_by_user.name if self.used_by_user else None

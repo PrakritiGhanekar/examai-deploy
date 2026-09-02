@@ -11,6 +11,8 @@ import {
   FileText,
 } from "lucide-react";
 
+import ExamBuilder from "./ExamBuilder";
+
 // ---------- Placeholder data ----------
 
 const METRICS = [
@@ -73,7 +75,7 @@ export default function ExaminerDashboard({ user, onLogout }) {
             </div>
             <div>
               <p className="text-sm font-semibold leading-tight">ExamAI Examiner</p>
-              <p className="text-[11px] text-[#616161] leading-tight">Grading & review</p>
+              <p className="text-[11px] text-[#616161] leading-tight">Exam building &amp; review</p>
             </div>
           </div>
           <div className="flex items-center gap-3">
@@ -97,6 +99,20 @@ export default function ExaminerDashboard({ user, onLogout }) {
       </header>
 
       <main className="mx-auto max-w-[1300px] px-4 sm:px-6 py-6 space-y-6">
+        <ExamBuilder />
+
+        {/* The panels below are the original placeholder data. Grading and
+            proctoring are the Weeks 3-6 engines; they are labelled rather
+            than wired so the fixed examples are not read as real figures. */}
+        <div className="flex items-center gap-2 pt-2">
+          <span className="text-[10px] uppercase tracking-wide font-medium px-2 py-0.5 rounded border border-[#FCE49B] bg-[#FFF4CE] text-[#835900]">
+            Sample data
+          </span>
+          <span className="text-[11px] text-[#616161]">
+            Grading and proctoring are not built yet — the panels below show fixed examples.
+          </span>
+        </div>
+
         {/* Metric cards */}
         <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
           {METRICS.map((m) => (

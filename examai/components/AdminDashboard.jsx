@@ -18,6 +18,8 @@ import {
   Clock,
 } from "lucide-react";
 
+import RegistrationCodesPanel from "./RegistrationCodesPanel";
+
 // ---------- Placeholder data ----------
 
 const METRICS = [
@@ -133,6 +135,21 @@ export default function AdminDashboard({ user, onLogout }) {
       </header>
 
       <main className="mx-auto max-w-[1400px] px-4 sm:px-6 py-6 space-y-6">
+        <RegistrationCodesPanel />
+
+        {/* Everything below is still the original placeholder data. Live
+            proctoring, the grading queue and results are the Weeks 3-6
+            engines; these panels are labelled rather than wired so nobody
+            mistakes them for real figures. */}
+        <div className="flex items-center gap-2 pt-2">
+          <span className="text-[10px] uppercase tracking-wide font-medium px-2 py-0.5 rounded border border-[#FCE49B] bg-[#FFF4CE] text-[#835900]">
+            Sample data
+          </span>
+          <span className="text-[11px] text-[#616161]">
+            Proctoring and grading are not built yet — the panels below show fixed examples.
+          </span>
+        </div>
+
         {/* Metric cards */}
         <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
           {METRICS.map((m) => {

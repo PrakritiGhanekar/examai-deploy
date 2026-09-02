@@ -2,24 +2,18 @@
 
 import {
   BookOpen,
-  Clock,
   CheckCircle2,
   AlertTriangle,
   Camera,
   Mic,
   MonitorCheck,
-  PlayCircle,
   FileText,
   TrendingUp,
 } from "lucide-react";
 
-// ---------- Placeholder data ----------
+import StudentExams from "./StudentExams";
 
-const UPCOMING_EXAMS = [
-  { id: 1, subject: "Data Structures — CS201", date: "Aug 29, 2026", time: "10:00 AM", duration: "90 min", status: "ready" },
-  { id: 2, subject: "Linear Algebra — MA205", date: "Sep 2, 2026", time: "2:00 PM", duration: "60 min", status: "ready" },
-  { id: 3, subject: "Organic Chemistry — CH301", date: "Sep 5, 2026", time: "9:00 AM", duration: "120 min", status: "locked" },
-];
+// ---------- Placeholder data ----------
 
 const PAST_RESULTS = [
   { id: 1, subject: "Macroeconomics — EC110", date: "Aug 12, 2026", score: 78, total: 100, status: "graded" },
@@ -75,7 +69,7 @@ export default function StudentDashboard({ user, onLogout }) {
         <section className="rounded-lg border border-[#E1E1E1] bg-white p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <h2 className="text-base font-semibold">Welcome back, {(user?.name || "Student").split(" ")[0]}</h2>
-            <p className="text-xs text-[#616161] mt-1">You have {UPCOMING_EXAMS.length} exams scheduled this month.</p>
+            <p className="text-xs text-[#616161] mt-1">Your published exams are listed below.</p>
           </div>
           <div className="flex items-center gap-4">
             {SYSTEM_CHECKS.map((c) => {
@@ -92,37 +86,8 @@ export default function StudentDashboard({ user, onLogout }) {
 
         <section className="grid grid-cols-1 xl:grid-cols-3 gap-4">
           {/* Upcoming exams */}
-          <div className="xl:col-span-2 rounded-lg border border-[#E1E1E1] bg-white flex flex-col">
-            <div className="flex items-center justify-between px-4 py-3 border-b border-[#E1E1E1]">
-              <h3 className="text-sm font-medium">Upcoming Exams</h3>
-              <span className="text-[11px] text-[#616161]">{UPCOMING_EXAMS.length} scheduled</span>
-            </div>
-            <div className="divide-y divide-[#E1E1E1]">
-              {UPCOMING_EXAMS.map((e) => (
-                <div key={e.id} className="flex items-center gap-3 px-4 py-3">
-                  <div className="h-9 w-9 shrink-0 rounded-md bg-[#F0F0F0] border border-[#E1E1E1] flex items-center justify-center">
-                    <BookOpen className="h-4 w-4 text-[#616161]" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm truncate">{e.subject}</p>
-                    <p className="text-[11px] text-[#616161] flex items-center gap-1">
-                      <Clock className="h-3 w-3" /> {e.date} · {e.time} · {e.duration}
-                    </p>
-                  </div>
-                  <button
-                    disabled={e.status === "locked"}
-                    className={`shrink-0 flex items-center gap-1.5 text-xs font-medium rounded-md px-3 py-1.5 transition ${
-                      e.status === "locked"
-                        ? "bg-[#F0F0F0] text-[#A6A6A6] cursor-not-allowed"
-                        : "bg-[#6264A7] text-white hover:bg-[#4F52A0]"
-                    }`}
-                  >
-                    <PlayCircle className="h-3.5 w-3.5" />
-                    {e.status === "locked" ? "Not yet open" : "Start exam"}
-                  </button>
-                </div>
-              ))}
-            </div>
+          <div className="xl:col-span-2">
+            <StudentExams />
           </div>
 
           {/* Proctoring notice */}
@@ -152,7 +117,12 @@ export default function StudentDashboard({ user, onLogout }) {
         {/* Past results */}
         <section className="rounded-lg border border-[#E1E1E1] bg-white flex flex-col">
           <div className="flex items-center justify-between px-4 py-3 border-b border-[#E1E1E1]">
-            <h3 className="text-sm font-medium">Results & Grading Status</h3>
+            <div className="flex items-center gap-2">
+              <h3 className="text-sm font-medium">Results &amp; Grading Status</h3>
+              <span className="text-[10px] uppercase tracking-wide font-medium px-2 py-0.5 rounded border border-[#FCE49B] bg-[#FFF4CE] text-[#835900]">
+                Sample data
+              </span>
+            </div>
             <span className="text-[11px] text-[#616161] flex items-center gap-1">
               <TrendingUp className="h-3.5 w-3.5" /> Avg. 71%
             </span>

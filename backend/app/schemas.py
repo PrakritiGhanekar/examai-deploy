@@ -159,6 +159,47 @@ def validate_exam_window(start, end, duration_minutes) -> None:
             )
 
 
+# The platform's standard exam shape, stated once so both the create-time and
+# the publish-time checks quote the same numbers.
+STANDARD_PAPER_SIZE = 20
+STANDARD_TYPE_MIX: Dict[QuestionType, int] = {
+    QuestionType.mcq: 12,
+    QuestionType.short_answer: 5,
+    QuestionType.long_answer: 3,
+}
+
+
+def validate_standard_paper(counts_by_type: Dict[QuestionType, int]) -> None:
+    """
+    Check a concrete paper against the standard shape: exactly
+    STANDARD_PAPER_SIZE questions, with at least one of each type in
+    STANDARD_TYPE_MIX.
+
+    counts_by_type maps a question type to how many of it the paper holds.
+    Raises ValueError naming every problem at once, so an examiner is not sent
+    round the loop twice. Callers surface it as a 4xx — a paper that does not
+    fit is refused outright and never truncated or padded to size.
+    """
+    total = sum(counts_by_type.values())
+    problems = []
+    if total != STANDARD_PAPER_SIZE:
+        problems.append(f"it has {total} question(s), not {STANDARD_PAPER_SIZE}")
+
+    missing = [t.value for t in STANDARD_TYPE_MIX if counts_by_type.get(t, 0) < 1]
+    if missing:
+        problems.append(f"it contains no questions of type: {', '.join(missing)}")
+
+    if problems:
+        expected = ", ".join(f"{count} {t.value}" for t, count in STANDARD_TYPE_MIX.items())
+        raise ValueError(
+            "This exam is marked as a standard paper, but "
+            + "; and ".join(problems)
+            + f". A standard paper is exactly {STANDARD_PAPER_SIZE} questions mixing all three "
+            f"types (the reference mix is {expected}). Adjust the questions — the paper is "
+            "never truncated or padded to fit."
+        )
+
+
 class SelectionRules(BaseModel):
     """
     How an exam picks its questions out of the bank, e.g.
@@ -198,6 +239,24 @@ class SelectionRules(BaseModel):
         return sum((self.question_type or {}).values())
 
 
+def validate_standard_selection_rules(rules: Optional["SelectionRules"]) -> None:
+    """
+    A standard paper drawn at random must say how many of each type it wants,
+    or there is no way to know the mix will hold. Skipped entirely when the
+    exam has no selection rules — a fixed paper is checked at publish instead,
+    against the questions actually attached.
+    """
+    if rules is None:
+        return
+    if not rules.question_type:
+        raise ValueError(
+            "A standard paper needs selection_rules.question_type, naming how many of each "
+            f"type to draw (the reference mix is "
+            f"{', '.join(f'{c} {t.value}' for t, c in STANDARD_TYPE_MIX.items())})."
+        )
+    validate_standard_paper(dict(rules.question_type))
+
+
 class ExamCreate(BaseModel):
     title: str = Field(min_length=1)
     subject: str = Field(min_length=1)
@@ -207,6 +266,7 @@ class ExamCreate(BaseModel):
 
     selection_rules: Optional[SelectionRules] = None
     randomize_questions: bool = False
+    standard_paper: bool = False
 
     negative_marking_enabled: bool = False
 
@@ -221,6 +281,8 @@ class ExamCreate(BaseModel):
             raise ValueError(
                 "randomize_questions requires selection_rules — there is nothing to randomize from."
             )
+        if self.standard_paper:
+            validate_standard_selection_rules(self.selection_rules)
         return self
 
 
@@ -233,6 +295,7 @@ class ExamUpdate(BaseModel):
 
     selection_rules: Optional[SelectionRules] = None
     randomize_questions: Optional[bool] = None
+    standard_paper: Optional[bool] = None
 
     negative_marking_enabled: Optional[bool] = None
 
@@ -252,6 +315,7 @@ class ExamOut(BaseModel):
     scheduled_end: Optional[datetime]
     selection_rules: Optional[SelectionRules]
     randomize_questions: bool
+    standard_paper: bool
     negative_marking_enabled: bool
     webcam_monitoring_enabled: bool
     gaze_sensitivity: float
@@ -342,3 +406,149 @@ class ExamSessionOut(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+# ---------------------------------------------------------------------------
+# Registration codes  (admin-issued invites)
+# ---------------------------------------------------------------------------
+
+class RegistrationCodeCreate(BaseModel):
+    # Defaults to Student because that is what registration is for; an admin
+    # can still mint an Examiner invite without a second endpoint.
+    role_granted: Role = Role.student
+    expires_in_days: int = Field(default=7, ge=1, le=365)
+
+
+class RegistrationCodeOut(BaseModel):
+    id: int
+    code: str
+    role_granted: Role
+    created_by: Optional[int]
+    created_at: datetime
+    expires_at: Optional[datetime]
+    used_by: Optional[int]
+    used_by_name: Optional[str]
+    used_at: Optional[datetime]
+    is_used: bool
+    is_expired: bool
+
+    class Config:
+        from_attributes = True
+
+
+class PaginatedRegistrationCodes(BaseModel):
+    total: int
+    limit: int
+    offset: int
+    items: List[RegistrationCodeOut]
+
+
+class RegisterRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=128)
+    code: str = Field(min_length=1, max_length=64)
+
+
+# ---------------------------------------------------------------------------
+# Sitting an exam: the student's own view of their paper
+# ---------------------------------------------------------------------------
+
+class StudentOptionOut(BaseModel):
+    """An option as a candidate may see it. is_correct has no field here."""
+
+    id: int
+    text: str
+
+    class Config:
+        from_attributes = True
+
+
+class StudentQuestionOut(BaseModel):
+    """
+    A question as a candidate may see it.
+
+    is_correct and model_answer are absent by construction rather than stripped
+    after the fact: the student-facing response is serialised through this
+    schema, so there is no code path by which either can be returned. That is
+    the difference between this and QuestionOut, which the examiner-only
+    /paper/preview uses and which does expose both.
+    """
+
+    id: int
+    subject: str
+    topic: Optional[str]
+    question_type: QuestionType
+    difficulty: Difficulty
+    prompt: str
+    max_marks: float
+    negative_marks: float
+    image_url: Optional[str]
+    options: List[StudentOptionOut] = []
+
+    class Config:
+        from_attributes = True
+
+
+class AnswerIn(BaseModel):
+    question_id: int
+    selected_option_ids: Optional[List[int]] = None
+    text_answer: Optional[str] = None
+    image_answer_url: Optional[str] = None
+
+
+class AnswerSave(BaseModel):
+    """
+    A partial save. Answers are sent as a batch and upserted, so the client can
+    autosave the whole paper repeatedly without tracking what changed.
+    """
+
+    answers: List[AnswerIn]
+
+    @model_validator(mode="after")
+    def validate_no_duplicates(self):
+        ids = [a.question_id for a in self.answers]
+        duplicates = {i for i in ids if ids.count(i) > 1}
+        if duplicates:
+            raise ValueError(
+                f"question_id(s) {sorted(duplicates)} appear more than once in this save."
+            )
+        return self
+
+
+class SavedAnswerOut(BaseModel):
+    question_id: int
+    selected_option_ids: Optional[List[int]]
+    text_answer: Optional[str]
+    image_answer_url: Optional[str]
+
+    class Config:
+        from_attributes = True
+
+
+class StudentPaperOut(BaseModel):
+    """
+    Everything the attempt screen needs in one response.
+
+    seconds_remaining is computed on the server from started_at and the exam's
+    duration, and server_time is sent alongside it so the client can run a
+    countdown without its own clock ever being the authority.
+    """
+
+    exam_id: int
+    session_id: int
+    title: str
+    subject: str
+    duration_minutes: int
+    status: SessionStatus
+    started_at: Optional[datetime]
+    server_time: datetime
+    seconds_remaining: int
+    questions: List[StudentQuestionOut]
+    answers: List[SavedAnswerOut] = []
+
+
+class AnswerSaveResult(BaseModel):
+    saved: int
+    seconds_remaining: int
+    answers: List[SavedAnswerOut]

@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from . import models, schemas
 from .auth import create_access_token, get_current_user, require_role, verify_password
 from .database import get_db
-from .routers import exams_router, questions_router
+from .routers import exams_router, questions_router, registration_router
 
 # Schema is owned by Alembic, not by create_all(). Before running the app:
 #     alembic upgrade head
@@ -66,3 +66,4 @@ def admin_ping():
 
 app.include_router(questions_router.router)
 app.include_router(exams_router.router)
+app.include_router(registration_router.router)

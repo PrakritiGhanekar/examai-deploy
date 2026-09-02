@@ -1,4 +1,6 @@
-from typing import List, Optional
+from collections import Counter
+from datetime import timedelta
+from typing import Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session, joinedload
@@ -69,6 +71,30 @@ def _attached_question_count(db: Session, exam_id: int) -> int:
     )
 
 
+def _paper_type_counts(db: Session, exam: models.Exam) -> Dict[models.QuestionType, int]:
+    """
+    How many questions of each type this exam's paper will hold.
+
+    A randomised exam has no fixed paper, so the answer comes from its
+    selection rules — which is exactly what the draw will honour. A fixed exam
+    is counted from the questions actually attached.
+    """
+    if exam.randomize_questions:
+        rules = (exam.selection_rules or {}).get("question_type") or {}
+        return {models.QuestionType(key): count for key, count in rules.items()}
+    return Counter(row.question.question_type for row in _ordered_exam_questions(db, exam.id))
+
+
+def _assert_standard_shape(db: Session, exam: models.Exam) -> None:
+    """No-op unless the exam opted in to the standard 20-question shape."""
+    if not exam.standard_paper:
+        return
+    try:
+        schemas.validate_standard_paper(_paper_type_counts(db, exam))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
+
 # ---------------------------------------------------------------------------
 # Create
 # ---------------------------------------------------------------------------
@@ -96,6 +122,7 @@ def create_exam(
             else None
         ),
         randomize_questions=payload.randomize_questions,
+        standard_paper=payload.standard_paper,
         negative_marking_enabled=payload.negative_marking_enabled,
         webcam_monitoring_enabled=payload.webcam_monitoring_enabled,
         gaze_sensitivity=payload.gaze_sensitivity,
@@ -204,6 +231,18 @@ def update_exam(
             detail="randomize_questions requires selection_rules — there is nothing to randomize from.",
         )
 
+    # Both standard_paper and selection_rules can change in one request, so the
+    # rules are re-checked against the merged result rather than the payload.
+    if exam.standard_paper:
+        try:
+            schemas.validate_standard_selection_rules(
+                schemas.SelectionRules(**exam.selection_rules) if exam.selection_rules else None
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+            )
+
     db.commit()
     db.refresh(exam)
     return exam
@@ -228,6 +267,10 @@ def publish_exam(exam_id: int, db: Session = Depends(get_db)):
             status_code=status.HTTP_409_CONFLICT,
             detail="Cannot publish an exam with no questions attached.",
         )
+
+    # Publishing is the last moment the shape can be checked before students
+    # are handed the paper.
+    _assert_standard_shape(db, exam)
 
     exam.is_published = True
     db.commit()
@@ -486,6 +529,209 @@ def preview_paper(
         return generate_paper(db, exam, student_id)
     except PaperGenerationError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
+
+# ---------------------------------------------------------------------------
+# Sitting the exam
+# ---------------------------------------------------------------------------
+#
+# The minimum needed for a student to open a paper, save answers and hand it
+# in. Everything is authenticated by the exam token via get_exam_session, so a
+# login token cannot reach any of it and a token issued for another exam is
+# refused. Automatic marking, AI grading, proctoring and results are the
+# Weeks 3-4 and 5-6 engines and are deliberately absent here.
+
+
+def _deadline(exam: models.Exam, session: models.ExamSession):
+    """
+    When this sitting must end, in server time: whichever comes first of the
+    student's own duration counted from when they started, and the close of
+    the exam window. None until the sitting has started.
+    """
+    if session.started_at is None:
+        return None
+    deadline = session.started_at + timedelta(minutes=exam.duration_minutes)
+    if exam.scheduled_end and exam.scheduled_end < deadline:
+        deadline = exam.scheduled_end
+    return deadline
+
+
+def _seconds_remaining(exam: models.Exam, session: models.ExamSession) -> int:
+    """
+    Computed here and nowhere else. The client is sent this number and a
+    server timestamp to count down from, so a tampered client clock changes
+    what the candidate sees but not what the server will accept.
+    """
+    deadline = _deadline(exam, session)
+    if deadline is None:
+        return exam.duration_minutes * 60
+    return max(0, int((deadline - utcnow()).total_seconds()))
+
+
+def _assert_time_left(exam: models.Exam, session: models.ExamSession) -> None:
+    if _seconds_remaining(exam, session) <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Time is up for this exam — no further answers can be saved.",
+        )
+
+
+def _assert_started(session: models.ExamSession) -> None:
+    if session.started_at is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This exam has not been started. Fetch the paper first.",
+        )
+
+
+def _saved_answers(db: Session, session_id: int) -> List[models.Answer]:
+    return (
+        db.query(models.Answer)
+        .filter(models.Answer.session_id == session_id)
+        .order_by(models.Answer.question_id)
+        .all()
+    )
+
+
+def _student_paper(db: Session, exam: models.Exam, student_id: int) -> List[models.Question]:
+    try:
+        return generate_paper(db, exam, student_id)
+    except PaperGenerationError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
+
+@router.get("/{exam_id}/paper", response_model=schemas.StudentPaperOut)
+def get_my_paper(
+    exam_id: int,
+    db: Session = Depends(get_db),
+    session: models.ExamSession = Depends(get_exam_session),
+):
+    """
+    The student's own paper, with every trace of the answer key removed.
+
+    This is not /paper/preview with a filter bolted on: the response is
+    serialised through StudentQuestionOut, which has no is_correct and no
+    model_answer field at all, so neither can leak however the underlying
+    question rows are loaded.
+
+    The first call starts the clock — the exam token is issued at admission,
+    which happens before the candidate is ready, so admission alone must not
+    begin the timer.
+    """
+    exam = _get_exam_or_404(db, exam_id)
+
+    if session.started_at is None:
+        # Only checked when starting. A candidate already sitting keeps their
+        # paper on reload even if the window closes underneath them; the clock
+        # is clamped to the window end, so they simply see no time remaining.
+        _assert_exam_is_open(exam)
+        session.started_at = utcnow()
+        session.status = models.SessionStatus.in_progress
+        db.commit()
+        db.refresh(session)
+
+    questions = _student_paper(db, exam, session.student_id)
+
+    return schemas.StudentPaperOut(
+        exam_id=exam.id,
+        session_id=session.id,
+        title=exam.title,
+        subject=exam.subject,
+        duration_minutes=exam.duration_minutes,
+        status=session.status,
+        started_at=session.started_at,
+        server_time=utcnow(),
+        seconds_remaining=_seconds_remaining(exam, session),
+        questions=questions,
+        answers=_saved_answers(db, session.id),
+    )
+
+
+@router.post("/{exam_id}/answers", response_model=schemas.AnswerSaveResult)
+def save_answers(
+    exam_id: int,
+    payload: schemas.AnswerSave,
+    db: Session = Depends(get_db),
+    session: models.ExamSession = Depends(get_exam_session),
+):
+    """
+    Upsert a batch of answers. The client re-sends whatever it holds, so an
+    autosave needs no change tracking and a dropped request costs nothing.
+    """
+    exam = _get_exam_or_404(db, exam_id)
+    _assert_started(session)
+    _assert_time_left(exam, session)
+
+    # A student may only answer the questions on their own paper. Without this,
+    # the endpoint would accept an answer to any question id in the bank.
+    paper = {question.id: question for question in _student_paper(db, exam, session.student_id)}
+    unknown = sorted({item.question_id for item in payload.answers} - set(paper))
+    if unknown:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"question_id(s) not on this student's paper: {unknown}",
+        )
+
+    for item in payload.answers:
+        question = paper[item.question_id]
+        if item.selected_option_ids:
+            valid = {option.id for option in question.options}
+            stray = sorted(set(item.selected_option_ids) - valid)
+            if stray:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=(
+                        f"option_id(s) {stray} do not belong to question {question.id}."
+                    ),
+                )
+            if question.question_type == models.QuestionType.mcq and len(set(item.selected_option_ids)) > 1:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=f"Question {question.id} is single-choice; only one option may be selected.",
+                )
+
+    existing = {answer.question_id: answer for answer in _saved_answers(db, session.id)}
+    for item in payload.answers:
+        answer = existing.get(item.question_id)
+        if answer is None:
+            answer = models.Answer(session_id=session.id, question_id=item.question_id)
+            db.add(answer)
+            existing[item.question_id] = answer
+        answer.selected_option_ids = item.selected_option_ids
+        answer.text_answer = item.text_answer
+        answer.image_answer_url = item.image_answer_url
+
+    db.commit()
+
+    return schemas.AnswerSaveResult(
+        saved=len(payload.answers),
+        seconds_remaining=_seconds_remaining(exam, session),
+        answers=_saved_answers(db, session.id),
+    )
+
+
+@router.post("/{exam_id}/submit", response_model=schemas.ExamSessionOut)
+def submit_exam(
+    exam_id: int,
+    db: Session = Depends(get_db),
+    session: models.ExamSession = Depends(get_exam_session),
+):
+    """
+    Hand the paper in. Terminal: get_exam_session refuses a submitted session,
+    so the token cannot write anything afterwards and a second submit is a 409.
+
+    Submitting after time has expired is allowed on purpose — the answers were
+    already refused once the clock ran out, and refusing the submit too would
+    strand the session open. Server-side auto-submit is Weeks 3-4.
+    """
+    _get_exam_or_404(db, exam_id)
+    _assert_started(session)
+
+    session.status = models.SessionStatus.submitted
+    session.submitted_at = utcnow()
+    db.commit()
+    db.refresh(session)
+    return session
 
 
 # ---------------------------------------------------------------------------

@@ -39,3 +39,8 @@ yarn-error.log*
 
 # ---- Runtime artefacts ----
 uploads/
+
+# ---- Generated DB dumps. Migrations are the source of truth, and a dump
+#      taken without -s would contain real rows. ----
+schema.sql
+*.dump

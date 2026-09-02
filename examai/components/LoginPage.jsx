@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { GraduationCap, Loader2, Eye, EyeOff, AlertCircle } from "lucide-react";
 
 const DEMO_ACCOUNTS = [
@@ -156,7 +157,16 @@ export default function LoginPage() {
             </button>
           </form>
 
-          <div className="mt-5 pt-4 border-t border-[#E1E1E1]">
+          <div className="mt-5 pt-4 border-t border-[#E1E1E1] text-center">
+            <p className="text-xs text-[#616161]">
+              Have an approval code?{" "}
+              <Link href="/register" className="text-[#6264A7] hover:underline">
+                Create an account
+              </Link>
+            </p>
+          </div>
+
+          <div className="mt-4 pt-4 border-t border-[#E1E1E1]">
             <p className="text-[11px] text-[#616161] mb-2">Quick demo login:</p>
             <div className="flex gap-2 flex-wrap">
               {DEMO_ACCOUNTS.map((u) => (
