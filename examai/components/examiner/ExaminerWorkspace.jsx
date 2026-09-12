@@ -119,6 +119,9 @@ function formatWindow(startIso, endIso) {
 // ---------------------------------------------------------------------------
 
 function OverviewTab({ metrics, flagged, results, queue, distribution, onOpenAnswer, onPublish }) {
+  const [showAllFlagged, setShowAllFlagged] = useState(false);
+  const FLAGGED_PREVIEW = 3;
+  const visibleFlagged = showAllFlagged ? flagged : flagged.slice(0, FLAGGED_PREVIEW);
   // Derived from the loaded results on the live route. The demo passes its own
   // so the screenshot shows a full cohort rather than the handful of rows the
   // mock results list carries.
@@ -182,7 +185,13 @@ function OverviewTab({ metrics, flagged, results, queue, distribution, onOpenAns
         <Panel
           title="Flagged sittings"
           subtitle="Held back from publication until reviewed"
-          action={<Button variant="ghost">View all</Button>}
+          action={
+            flagged.length > FLAGGED_PREVIEW ? (
+              <Button variant="ghost" onClick={() => setShowAllFlagged((v) => !v)}>
+                {showAllFlagged ? "Show fewer" : `View all ${flagged.length}`}
+              </Button>
+            ) : null
+          }
         >
           {flagged.length === 0 && (
             <p className="py-6 text-center text-xs" style={{ color: COLORS.inkFaint }}>
@@ -190,7 +199,7 @@ function OverviewTab({ metrics, flagged, results, queue, distribution, onOpenAns
             </p>
           )}
           <ul className="space-y-3">
-            {flagged.map((session) => {
+            {visibleFlagged.map((session) => {
               const band = suspicionBand(session.suspicion_score);
               return (
                 <li key={session.session_id} className="flex items-start gap-3">

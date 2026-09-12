@@ -29,9 +29,12 @@ import {
   Wifi,
 } from "lucide-react";
 
+import { useState } from "react";
+
 import { useApiData } from "../../lib/api";
 import { COLORS, EXAM_STATE, SCORE_BANDS, STATUS, formatClock, scoreBandIndex } from "../../lib/theme";
 import { Avatar, Badge, Button, HeroFigure, Panel } from "../ui/primitives";
+import FeedbackDrawer from "./FeedbackDrawer";
 
 const SYSTEM_CHECKS = [
   { label: "Camera", ok: true, icon: Camera },
@@ -50,7 +53,7 @@ function formatWhen(iso) {
   });
 }
 
-function ExamCard({ card, onEnter }) {
+function ExamCard({ card, onEnter, onViewFeedback }) {
   const state = EXAM_STATE[card.state] || EXAM_STATE.scheduled;
   const live = card.state === "in_progress";
   const published = card.state === "published";
@@ -144,7 +147,7 @@ function ExamCard({ card, onEnter }) {
             Start exam <ArrowRight className="h-3.5 w-3.5" />
           </Button>
         ) : published ? (
-          <Button variant="secondary" className="w-full">
+          <Button variant="secondary" className="w-full" onClick={() => onViewFeedback(card.exam_id)}>
             View feedback
           </Button>
         ) : (
@@ -162,6 +165,7 @@ function ExamCard({ card, onEnter }) {
  * `cards` absent  -> load /dashboard/student.
  */
 export default function StudentHome({ user, onLogout, onEnterExam, cards = null }) {
+  const [feedbackExamId, setFeedbackExamId] = useState(null);
   const { data, loading, error } = useApiData("/dashboard/student", { fallback: cards });
   const rows = data ?? [];
 
@@ -290,7 +294,7 @@ export default function StudentHome({ user, onLogout, onEnterExam, cards = null 
             </h2>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {live.map((card) => (
-                <ExamCard key={card.exam_id} card={card} onEnter={onEnterExam} />
+                <ExamCard key={card.exam_id} card={card} onEnter={() => onEnterExam?.(card.exam_id)} onViewFeedback={setFeedbackExamId} />
               ))}
             </div>
           </section>
@@ -304,7 +308,7 @@ export default function StudentHome({ user, onLogout, onEnterExam, cards = null 
             </h2>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {upcoming.map((card) => (
-                <ExamCard key={card.exam_id} card={card} onEnter={onEnterExam} />
+                <ExamCard key={card.exam_id} card={card} onEnter={() => onEnterExam?.(card.exam_id)} onViewFeedback={setFeedbackExamId} />
               ))}
             </div>
           </section>
@@ -318,12 +322,16 @@ export default function StudentHome({ user, onLogout, onEnterExam, cards = null 
             </h2>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {done.map((card) => (
-                <ExamCard key={card.exam_id} card={card} onEnter={onEnterExam} />
+                <ExamCard key={card.exam_id} card={card} onEnter={() => onEnterExam?.(card.exam_id)} onViewFeedback={setFeedbackExamId} />
               ))}
             </div>
           </section>
         )}
       </main>
+
+      {feedbackExamId && (
+        <FeedbackDrawer examId={feedbackExamId} onClose={() => setFeedbackExamId(null)} />
+      )}
     </div>
   );
 }

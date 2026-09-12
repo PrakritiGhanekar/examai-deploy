@@ -871,3 +871,51 @@ class StudentExamCardOut(BaseModel):
     total_score: Optional[float] = None
     max_possible_score: Optional[float] = None
     score_percent: Optional[float] = None
+
+
+# ---------------------------------------------------------------------------
+# A student's own feedback on a published result
+# ---------------------------------------------------------------------------
+
+class StudentAnswerFeedbackOut(BaseModel):
+    """
+    One marked answer as the candidate may see it.
+
+    ai_score and ai_feedback are absent by construction, not filtered out
+    afterwards. A candidate is told what they scored and what the examiner
+    said; being shown the model's opinion separately would invite arguing with
+    the machine rather than the person who owns the mark. The examiner's
+    comment is the channel that carries reasoning back.
+
+    correct_option_ids appears only once a result is published — by then the
+    paper is over, so releasing the key costs nothing and is what makes the
+    feedback useful.
+    """
+
+    question_id: int
+    question_type: QuestionType
+    prompt: str
+    max_marks: float
+    final_score: Optional[float]
+
+    selected_option_ids: Optional[List[int]] = None
+    text_answer: Optional[str] = None
+    image_answer_url: Optional[str] = None
+
+    options: List[StudentOptionOut] = []
+    correct_option_ids: List[int] = []
+    model_answer: Optional[str] = None
+    examiner_comment: Optional[str] = None
+
+
+class StudentResultFeedbackOut(BaseModel):
+    exam_id: int
+    exam_title: str
+    subject: str
+    submitted_at: Optional[datetime]
+    total_score: Optional[float]
+    max_possible_score: Optional[float]
+    objective_score: Optional[float]
+    subjective_score: Optional[float]
+    negative_marks_deducted: float
+    answers: List[StudentAnswerFeedbackOut] = []

@@ -175,7 +175,11 @@ export default function GradingDrawer({ answer, onClose, onSubmit }) {
                     </p>
                   </div>
                 </div>
-                <Button variant="secondary" className="w-full">
+                <Button
+                  variant="secondary"
+                  className="w-full"
+                  onClick={() => window.open(answer.image_answer_url, "_blank", "noopener")}
+                >
                   Open full resolution
                 </Button>
               </div>
