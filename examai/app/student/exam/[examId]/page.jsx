@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
+
 import { getServerUser } from "../../../../lib/auth";
-import ExamAttempt from "../../../../components/ExamAttempt";
+import ProctoredExamClient from "./ProctoredExamClient";
 
 export default async function StudentExamPage({ params }) {
   const user = await getServerUser();
@@ -9,5 +10,5 @@ export default async function StudentExamPage({ params }) {
   if (user.role !== "Student") redirect("/login");
 
   const { examId } = await params;
-  return <ExamAttempt examId={examId} />;
+  return <ProctoredExamClient examId={examId} />;
 }
