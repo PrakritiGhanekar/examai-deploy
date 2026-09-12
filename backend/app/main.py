@@ -1,4 +1,5 @@
 import os
+from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -8,14 +9,40 @@ from sqlalchemy.orm import Session
 from . import models, schemas
 from .auth import create_access_token, get_current_user, require_role, verify_password
 from .database import get_db
-from .routers import exams_router, questions_router, registration_router
+from .routers import (
+    attempt_router,
+    dashboard_router,
+    exams_router,
+    grading_router,
+    proctor_router,
+    questions_router,
+    registration_router,
+)
+from .scheduler import shutdown_scheduler, start_scheduler
 
 # Schema is owned by Alembic, not by create_all(). Before running the app:
 #     alembic upgrade head
 # create_all() would silently ignore changes to already-existing tables,
 # which is exactly the drift Alembic exists to prevent.
 
-app = FastAPI(title="ExamAI API")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """
+    The auto-submit scheduler runs for the life of the process.
+
+    Started here rather than at import time so that importing the app — which
+    the tests and Alembic both do — does not spin up background threads. The
+    startup sweep inside start_scheduler is what finalises any sitting whose
+    deadline passed while the process was down.
+    """
+    start_scheduler()
+    try:
+        yield
+    finally:
+        shutdown_scheduler()
+
+
+app = FastAPI(title="ExamAI API", lifespan=lifespan)
 
 # Allow the Next.js dev server to call this API.
 app.add_middleware(
@@ -66,4 +93,8 @@ def admin_ping():
 
 app.include_router(questions_router.router)
 app.include_router(exams_router.router)
+app.include_router(attempt_router.router)
+app.include_router(proctor_router.router)
+app.include_router(grading_router.router)
+app.include_router(dashboard_router.router)
 app.include_router(registration_router.router)

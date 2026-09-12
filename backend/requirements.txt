@@ -20,6 +20,22 @@ python-jose[cryptography]==3.5.0
 passlib==1.7.4
 bcrypt==3.2.2                 # pinned <4.0: passlib 1.7.4 breaks on bcrypt>=4.1
 
+# --- Background jobs ---
+APScheduler==3.11.0           # server-side auto-submission when the clock expires
+
+# --- Images ---
+Pillow==11.3.0                # answer-image validation and thumbnail generation
+
+# --- Optional: OCR for handwritten answers (OCR_ENGINE) ---
+# Neither is imported unless the matching engine is selected; the default
+# engine is the stub, so a plain install needs neither.
+#   OCR_ENGINE=tesseract      pip install pytesseract        + tesseract on PATH
+#   OCR_ENGINE=google_vision  pip install google-cloud-vision + GOOGLE_APPLICATION_CREDENTIALS
+
+# --- Optional: LLM subjective grading (LLM_GRADER) ---
+# Defaults to the offline heuristic grader, which needs nothing.
+#   LLM_GRADER=openai         pip install openai             + OPENAI_API_KEY
+
 # --- Tests ---
 pytest==9.1.1
 httpx==0.28.1                 # required by fastapi.testclient.TestClient

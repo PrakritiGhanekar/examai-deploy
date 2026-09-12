@@ -3,7 +3,17 @@ from typing import Dict, List, Optional
 
 from pydantic import BaseModel, EmailStr, Field, model_validator
 
-from .models import Difficulty, QuestionType, Role, SessionStatus
+from .models import (
+    Difficulty,
+    GradingStatus,
+    MultiSelectScoring,
+    ProctorEventType,
+    QuestionType,
+    ReviewReason,
+    Role,
+    SessionStatus,
+    Severity,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -552,3 +562,288 @@ class AnswerSaveResult(BaseModel):
     saved: int
     seconds_remaining: int
     answers: List[SavedAnswerOut]
+
+
+# ---------------------------------------------------------------------------
+# Granular answer saving
+# ---------------------------------------------------------------------------
+
+class SingleAnswerSave(BaseModel):
+    """
+    One question's answer, saved on its own.
+
+    The batch endpoint stays for full-paper autosave; this one exists because
+    an option click should reach the server immediately and cost one small
+    write, not a re-send of the whole paper.
+    """
+
+    selected_option_ids: Optional[List[int]] = None
+    text_answer: Optional[str] = None
+
+
+class SingleAnswerAck(BaseModel):
+    """
+    Acknowledgement the attempt UI renders as its save indicator.
+
+    word_count and word_limit come back on every save so the counter under a
+    textarea is driven by the server's count, not the browser's — the two
+    disagree on hyphens and the server's is the one the limit is enforced on.
+    """
+
+    question_id: int
+    saved_at: datetime
+    seconds_remaining: int
+    word_count: Optional[int] = None
+    word_limit: Optional[int] = None
+
+
+class ImageAnswerOut(BaseModel):
+    question_id: int
+    image_answer_url: str
+    image_thumbnail_url: Optional[str]
+    width: int
+    height: int
+    byte_size: int
+    seconds_remaining: int
+
+
+# ---------------------------------------------------------------------------
+# Proctoring
+# ---------------------------------------------------------------------------
+
+class ProctorEventIn(BaseModel):
+    event_type: ProctorEventType
+    severity: Severity = Severity.low
+    detail: Optional[str] = Field(default=None, max_length=500)
+    signal_data: Optional[Dict] = None
+
+
+class ProctorEventOut(BaseModel):
+    id: int
+    event_type: ProctorEventType
+    severity: Severity
+    detail: Optional[str]
+    snapshot_url: Optional[str]
+    suspicion_delta: int
+    signal_data: Optional[Dict]
+    occurred_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class ProctorHeartbeatIn(BaseModel):
+    """
+    One 10-second telemetry beat from the browser.
+
+    Counters are cumulative-since-last-beat rather than absolute, so a dropped
+    beat loses ten seconds of detail instead of corrupting the running totals.
+    """
+
+    connection_id: str = Field(min_length=8, max_length=64)
+    faces_detected: int = Field(default=1, ge=0, le=10)
+    gaze_off_screen_ms: int = Field(default=0, ge=0)
+    face_absent_ms: int = Field(default=0, ge=0)
+    tab_hidden_ms: int = Field(default=0, ge=0)
+    window_blur_count: int = Field(default=0, ge=0)
+    fullscreen_exited: bool = False
+    client_timestamp: Optional[datetime] = None
+
+
+class ProctorStatusOut(BaseModel):
+    """What the server thinks of the sitting, echoed back on every beat."""
+
+    session_id: int
+    suspicion_score: int
+    breakdown: Dict[str, float] = {}
+    event_count: int
+    seconds_remaining: int
+    status: SessionStatus
+    connection_accepted: bool = True
+    warnings_issued: int = 0
+    max_warnings: int = 3
+    message: Optional[str] = None
+
+
+class ProctorConsentIn(BaseModel):
+    """
+    Explicit agreement to webcam monitoring, recorded before the camera opens.
+
+    Webcam frames and facial landmarks are biometric data; the sitting carries
+    proof of consent and proctoring refuses to start without it.
+    """
+
+    accepted: bool
+
+
+# ---------------------------------------------------------------------------
+# Examiner review and grading
+# ---------------------------------------------------------------------------
+
+class ConceptBreakdownOut(BaseModel):
+    matched: List[str] = []
+    missed: List[str] = []
+
+
+class AnswerReviewOut(BaseModel):
+    """One answer as the grading drawer shows it, key and all."""
+
+    answer_id: int
+    session_id: int
+    question_id: int
+    student_id: int
+    student_name: str
+    exam_id: int
+    exam_title: str
+
+    question_type: QuestionType
+    prompt: str
+    model_answer: Optional[str]
+    key_concepts: List[str] = []
+    max_marks: float
+
+    text_answer: Optional[str]
+    word_count: Optional[int]
+    image_answer_url: Optional[str]
+    image_thumbnail_url: Optional[str]
+    ocr_text: Optional[str]
+    ocr_confidence: Optional[float]
+    ocr_engine: Optional[str]
+
+    ai_score: Optional[float]
+    ai_feedback: Optional[str]
+    ai_confidence: Optional[float]
+    ai_model: Optional[str]
+    ai_concept_breakdown: Optional[ConceptBreakdownOut]
+
+    grading_status: GradingStatus
+    review_reason: Optional[ReviewReason]
+    final_score: Optional[float]
+    examiner_comment: Optional[str]
+    score_was_overridden: bool = False
+
+    suspicion_score: int = 0
+
+
+class PaginatedReviewQueue(BaseModel):
+    total: int
+    page: int
+    page_size: int
+    items: List[AnswerReviewOut]
+
+
+class GradeOverrideIn(BaseModel):
+    """
+    An examiner settling one answer.
+
+    final_score is required even when it equals ai_score: accepting a
+    suggestion is an act, and the audit trail should not have to infer it from
+    the absence of a change.
+    """
+
+    final_score: float = Field(ge=0)
+    examiner_comment: Optional[str] = Field(default=None, max_length=2000)
+
+
+class BulkAcceptIn(BaseModel):
+    """
+    Accept the AI's suggestion on many answers at once.
+
+    Capped, and confined to answers above a confidence floor, so "accept all"
+    cannot be used to wave through the exact answers the model said it was
+    unsure about.
+    """
+
+    answer_ids: List[int] = Field(min_length=1, max_length=200)
+    min_confidence: float = Field(default=0.55, ge=0.0, le=1.0)
+
+
+class BulkAcceptOut(BaseModel):
+    accepted: int
+    skipped_low_confidence: List[int] = []
+
+
+class ResultOut(BaseModel):
+    session_id: int
+    student_id: int
+    student_name: str
+    exam_id: int
+    exam_title: str
+    total_score: Optional[float]
+    max_possible_score: Optional[float]
+    objective_score: Optional[float]
+    subjective_score: Optional[float]
+    negative_marks_deducted: float
+    pending_review_count: int
+    is_published: bool
+    published_at: Optional[datetime]
+    suspicion_score: int
+    auto_submitted: bool
+    submitted_at: Optional[datetime]
+
+
+class PaginatedResults(BaseModel):
+    total: int
+    page: int
+    page_size: int
+    items: List[ResultOut]
+
+
+# ---------------------------------------------------------------------------
+# Dashboards
+# ---------------------------------------------------------------------------
+
+class ExaminerOverviewOut(BaseModel):
+    """The metric row at the top of the examiner dashboard."""
+
+    active_exams: int
+    live_sessions: int
+    students_enrolled: int
+    flagged_sessions: int
+    pending_reviews: int
+    awaiting_publication: int
+    papers_marked_today: int
+    mean_score_percent: Optional[float]
+
+
+class ExamSummaryOut(BaseModel):
+    """One row of the examiner's exam list."""
+
+    exam_id: int
+    title: str
+    subject: str
+    duration_minutes: int
+    question_count: int
+    is_published: bool
+    scheduled_start: Optional[datetime]
+    scheduled_end: Optional[datetime]
+    sessions_total: int
+    sessions_in_progress: int
+    sessions_submitted: int
+    pending_reviews: int
+    flagged_sessions: int
+    mean_score_percent: Optional[float]
+
+
+class StudentExamCardOut(BaseModel):
+    """
+    One card on the student dashboard.
+
+    A single `state` drives the badge, so the colour and the label cannot drift
+    apart the way they do when the UI recombines status flags itself.
+    """
+
+    exam_id: int
+    title: str
+    subject: str
+    duration_minutes: int
+    question_count: int
+    scheduled_start: Optional[datetime]
+    scheduled_end: Optional[datetime]
+    state: str  # scheduled | available | in_progress | submitted | under_review | published
+    session_id: Optional[int] = None
+    seconds_remaining: Optional[int] = None
+    submitted_at: Optional[datetime] = None
+    total_score: Optional[float] = None
+    max_possible_score: Optional[float] = None
+    score_percent: Optional[float] = None

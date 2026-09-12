@@ -1,0 +1,460 @@
+"""
+The examiner's side of marking: the review queue, overrides, and publication.
+
+The rule the whole module is built around is that an AI score is a suggestion
+and a final score is a decision. Nothing here lets a suggestion become a mark
+without an examiner acting, and publication is refused while any answer on a
+paper is still waiting for one. The bulk-accept endpoint is the pressure point
+for that rule, so it carries its own confidence floor: accepting fifty
+suggestions at once is a reasonable thing to want after spot-checking them,
+waving through the ones the model flagged as uncertain is not.
+"""
+
+from __future__ import annotations
+
+from typing import List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func
+from sqlalchemy.orm import Session, joinedload
+
+from .. import models, schemas
+from ..auth import get_current_user, require_role, utcnow
+from ..database import get_db
+from ..scoring import marks_for, recompute_totals
+
+router = APIRouter(
+    prefix="/grading",
+    tags=["grading"],
+    dependencies=[Depends(require_role("Admin", "Examiner"))],
+)
+
+# Statuses that mean "an examiner still has to look at this".
+OPEN_STATUSES = (models.GradingStatus.pending, models.GradingStatus.ai_suggested)
+
+
+# ---------------------------------------------------------------------------
+# Serialisation
+# ---------------------------------------------------------------------------
+
+def _exam_question(db: Session, exam_id: int, question_id: int) -> Optional[models.ExamQuestion]:
+    return (
+        db.query(models.ExamQuestion)
+        .options(joinedload(models.ExamQuestion.question))
+        .filter(
+            models.ExamQuestion.exam_id == exam_id,
+            models.ExamQuestion.question_id == question_id,
+        )
+        .first()
+    )
+
+
+def _to_review(db: Session, answer: models.Answer) -> schemas.AnswerReviewOut:
+    session = answer.session
+    exam = session.exam
+    question = answer.question
+    exam_question = _exam_question(db, exam.id, question.id)
+
+    breakdown = answer.ai_concept_breakdown or {}
+
+    return schemas.AnswerReviewOut(
+        answer_id=answer.id,
+        session_id=session.id,
+        question_id=question.id,
+        student_id=session.student_id,
+        student_name=session.student.name if session.student else "Unknown",
+        exam_id=exam.id,
+        exam_title=exam.title,
+        question_type=question.question_type,
+        prompt=question.prompt,
+        model_answer=question.model_answer,
+        key_concepts=list(question.key_concepts or []),
+        max_marks=marks_for(exam_question) if exam_question else float(question.max_marks or 0.0),
+        text_answer=answer.text_answer,
+        word_count=answer.word_count,
+        image_answer_url=answer.image_answer_url,
+        image_thumbnail_url=answer.image_thumbnail_url,
+        ocr_text=answer.ocr_text,
+        ocr_confidence=answer.ocr_confidence,
+        ocr_engine=answer.ocr_engine,
+        ai_score=answer.ai_score,
+        ai_feedback=answer.ai_feedback,
+        ai_confidence=answer.ai_confidence,
+        ai_model=answer.ai_model,
+        ai_concept_breakdown=schemas.ConceptBreakdownOut(
+            matched=list(breakdown.get("matched", [])),
+            missed=list(breakdown.get("missed", [])),
+        )
+        if breakdown
+        else None,
+        grading_status=answer.grading_status,
+        review_reason=answer.review_reason,
+        final_score=answer.final_score,
+        examiner_comment=answer.examiner_comment,
+        score_was_overridden=answer.score_was_overridden,
+        suspicion_score=session.suspicion_score or 0,
+    )
+
+
+# ---------------------------------------------------------------------------
+# The queue
+# ---------------------------------------------------------------------------
+
+@router.get("/queue", response_model=schemas.PaginatedReviewQueue)
+def get_review_queue(
+    db: Session = Depends(get_db),
+    exam_id: Optional[int] = None,
+    review_reason: Optional[models.ReviewReason] = None,
+    include_reviewed: bool = False,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+):
+    """
+    Answers waiting on a person.
+
+    Ordered by how much the examiner's time is worth on each: flagged sittings
+    first, then answers the model was unsure about, then everything else. An
+    examiner who only ever gets through the first page should have got through
+    the right first page.
+    """
+    query = (
+        db.query(models.Answer)
+        .join(models.ExamSession, models.Answer.session_id == models.ExamSession.id)
+        .options(
+            joinedload(models.Answer.session).joinedload(models.ExamSession.student),
+            joinedload(models.Answer.session).joinedload(models.ExamSession.exam),
+            joinedload(models.Answer.question),
+        )
+    )
+
+    if include_reviewed:
+        query = query.filter(models.Answer.review_reason.isnot(None))
+    else:
+        query = query.filter(models.Answer.grading_status.in_(OPEN_STATUSES))
+
+    if exam_id is not None:
+        query = query.filter(models.ExamSession.exam_id == exam_id)
+    if review_reason is not None:
+        query = query.filter(models.Answer.review_reason == review_reason)
+
+    total = query.count()
+
+    # Lowest confidence first within each band; a null confidence (nothing was
+    # suggested at all) sorts as most urgent, which is what coalescing to -1 does.
+    items = (
+        query.order_by(
+            models.ExamSession.suspicion_score.desc(),
+            func.coalesce(models.Answer.ai_confidence, -1.0).asc(),
+            models.Answer.id.asc(),
+        )
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+        .all()
+    )
+
+    return schemas.PaginatedReviewQueue(
+        total=total,
+        page=page,
+        page_size=page_size,
+        items=[_to_review(db, answer) for answer in items],
+    )
+
+
+@router.get("/answers/{answer_id}", response_model=schemas.AnswerReviewOut)
+def get_answer_for_review(answer_id: int, db: Session = Depends(get_db)):
+    answer = (
+        db.query(models.Answer)
+        .options(
+            joinedload(models.Answer.session).joinedload(models.ExamSession.student),
+            joinedload(models.Answer.session).joinedload(models.ExamSession.exam),
+            joinedload(models.Answer.question),
+        )
+        .filter(models.Answer.id == answer_id)
+        .first()
+    )
+    if answer is None:
+        raise HTTPException(status_code=404, detail="Answer not found.")
+    return _to_review(db, answer)
+
+
+# ---------------------------------------------------------------------------
+# Marking
+# ---------------------------------------------------------------------------
+
+@router.put("/answers/{answer_id}", response_model=schemas.AnswerReviewOut)
+def set_final_score(
+    answer_id: int,
+    payload: schemas.GradeOverrideIn,
+    db: Session = Depends(get_db),
+    examiner: models.User = Depends(get_current_user),
+):
+    """
+    Settle one answer.
+
+    The score is checked against what the question is worth *in this exam*,
+    which is not always the bank question's max_marks — marks_override exists
+    precisely so the same question can be worth more in a final than in a quiz,
+    and validating against the wrong ceiling would reject a legitimate mark.
+    """
+    answer = (
+        db.query(models.Answer)
+        .options(
+            joinedload(models.Answer.session).joinedload(models.ExamSession.exam),
+            joinedload(models.Answer.question),
+        )
+        .filter(models.Answer.id == answer_id)
+        .first()
+    )
+    if answer is None:
+        raise HTTPException(status_code=404, detail="Answer not found.")
+
+    session = answer.session
+    if session.result is not None and session.result.is_published:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This result is published. Unpublish it before changing marks.",
+        )
+
+    exam_question = _exam_question(db, session.exam_id, answer.question_id)
+    max_marks = marks_for(exam_question) if exam_question else float(answer.question.max_marks or 0.0)
+
+    if payload.final_score > max_marks:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Score {payload.final_score} exceeds the {max_marks} marks this question carries.",
+        )
+
+    answer.final_score = payload.final_score
+    answer.examiner_comment = payload.examiner_comment
+    answer.grading_status = models.GradingStatus.human_reviewed
+    answer.review_reason = None
+    answer.graded_by = examiner.id
+    answer.graded_at = utcnow()
+    db.commit()
+
+    recompute_totals(db, session)
+    db.refresh(answer)
+    return _to_review(db, answer)
+
+
+@router.post("/bulk-accept", response_model=schemas.BulkAcceptOut)
+def bulk_accept_ai_scores(
+    payload: schemas.BulkAcceptIn,
+    db: Session = Depends(get_db),
+    examiner: models.User = Depends(get_current_user),
+):
+    """
+    Accept the AI's suggestion on a set of answers.
+
+    Answers below the confidence floor are returned untouched in
+    skipped_low_confidence rather than silently dropped, so the UI can say
+    which ones still need opening instead of leaving the examiner to notice
+    the queue did not empty.
+    """
+    answers = (
+        db.query(models.Answer)
+        .options(joinedload(models.Answer.session))
+        .filter(
+            models.Answer.id.in_(payload.answer_ids),
+            models.Answer.grading_status == models.GradingStatus.ai_suggested,
+        )
+        .all()
+    )
+
+    accepted = 0
+    skipped: List[int] = []
+    touched_sessions = set()
+
+    for answer in answers:
+        if answer.ai_score is None:
+            skipped.append(answer.id)
+            continue
+        if (answer.ai_confidence or 0.0) < payload.min_confidence:
+            skipped.append(answer.id)
+            continue
+        if answer.session.result is not None and answer.session.result.is_published:
+            skipped.append(answer.id)
+            continue
+
+        answer.final_score = answer.ai_score
+        answer.grading_status = models.GradingStatus.human_reviewed
+        answer.review_reason = None
+        answer.graded_by = examiner.id
+        answer.graded_at = utcnow()
+        accepted += 1
+        touched_sessions.add(answer.session)
+
+    db.commit()
+    for session in touched_sessions:
+        recompute_totals(db, session)
+
+    return schemas.BulkAcceptOut(accepted=accepted, skipped_low_confidence=skipped)
+
+
+@router.post("/sessions/{session_id}/regrade", response_model=schemas.ResultOut)
+def regrade_session(session_id: int, db: Session = Depends(get_db)):
+    """
+    Re-run the marking pipeline over one sitting, for after a key was corrected.
+
+    Answers an examiner has already settled keep their marks — score_session
+    is explicit about that — so this fixes the objective pass and re-suggests
+    the untouched subjective ones without discarding anyone's work.
+    """
+    session = _session_or_404(db, session_id)
+    if session.result is not None and session.result.is_published:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This result is published. Unpublish it before regrading.",
+        )
+
+    from ..submission import finalise_session
+
+    finalise_session(db, session, auto=session.auto_submitted)
+    db.refresh(session)
+    return _to_result(session)
+
+
+# ---------------------------------------------------------------------------
+# Results and publication
+# ---------------------------------------------------------------------------
+
+def _session_or_404(db: Session, session_id: int) -> models.ExamSession:
+    session = (
+        db.query(models.ExamSession)
+        .options(
+            joinedload(models.ExamSession.student),
+            joinedload(models.ExamSession.exam),
+            joinedload(models.ExamSession.result),
+        )
+        .filter(models.ExamSession.id == session_id)
+        .first()
+    )
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session not found.")
+    return session
+
+
+def _to_result(session: models.ExamSession) -> schemas.ResultOut:
+    result = session.result
+    return schemas.ResultOut(
+        session_id=session.id,
+        student_id=session.student_id,
+        student_name=session.student.name if session.student else "Unknown",
+        exam_id=session.exam_id,
+        exam_title=session.exam.title if session.exam else "",
+        total_score=result.total_score if result else None,
+        max_possible_score=result.max_possible_score if result else None,
+        objective_score=result.objective_score if result else None,
+        subjective_score=result.subjective_score if result else None,
+        negative_marks_deducted=result.negative_marks_deducted if result else 0.0,
+        pending_review_count=result.pending_review_count if result else 0,
+        is_published=result.is_published if result else False,
+        published_at=result.published_at if result else None,
+        suspicion_score=session.suspicion_score or 0,
+        auto_submitted=bool(session.auto_submitted),
+        submitted_at=session.submitted_at,
+    )
+
+
+@router.get("/results", response_model=schemas.PaginatedResults)
+def list_results(
+    db: Session = Depends(get_db),
+    exam_id: Optional[int] = None,
+    published: Optional[bool] = None,
+    flagged_only: bool = False,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+):
+    query = (
+        db.query(models.ExamSession)
+        .options(
+            joinedload(models.ExamSession.student),
+            joinedload(models.ExamSession.exam),
+            joinedload(models.ExamSession.result),
+        )
+        .filter(models.ExamSession.status == models.SessionStatus.submitted)
+    )
+
+    if exam_id is not None:
+        query = query.filter(models.ExamSession.exam_id == exam_id)
+    if flagged_only:
+        query = query.filter(models.ExamSession.suspicion_score > 0)
+    if published is not None:
+        query = query.join(models.Result, models.Result.session_id == models.ExamSession.id).filter(
+            models.Result.is_published == published
+        )
+
+    total = query.count()
+    sessions = (
+        query.order_by(models.ExamSession.submitted_at.desc().nullslast())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+        .all()
+    )
+
+    return schemas.PaginatedResults(
+        total=total,
+        page=page,
+        page_size=page_size,
+        items=[_to_result(session) for session in sessions],
+    )
+
+
+@router.post("/results/{session_id}/publish", response_model=schemas.ResultOut)
+def publish_result(session_id: int, db: Session = Depends(get_db)):
+    """
+    Release one result to the candidate.
+
+    Refused while anything on the paper is still an AI suggestion. This is the
+    single check that makes the "no mark without a human" rule real rather than
+    a convention — every other path into a final score goes through an examiner
+    endpoint, and this is the one that stops a partly-marked paper escaping.
+    """
+    session = _session_or_404(db, session_id)
+    result = session.result
+    if result is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This sitting has not been marked yet.",
+        )
+
+    outstanding = (
+        db.query(models.Answer)
+        .filter(
+            models.Answer.session_id == session.id,
+            models.Answer.grading_status.in_(OPEN_STATUSES),
+        )
+        .count()
+    )
+    if outstanding:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"{outstanding} answer(s) still awaiting examiner review.",
+        )
+
+    recompute_totals(db, session)
+    result.is_published = True
+    result.published_at = utcnow()
+    db.commit()
+    db.refresh(session)
+    return _to_result(session)
+
+
+@router.post("/results/{session_id}/unpublish", response_model=schemas.ResultOut)
+def unpublish_result(session_id: int, db: Session = Depends(get_db)):
+    """
+    Pull a result back, for when a key turns out to have been wrong.
+
+    Not a silent operation from the candidate's side — they may already have
+    seen the mark — but the alternative is leaving a score everyone knows is
+    wrong on display because the schema made it irreversible.
+    """
+    session = _session_or_404(db, session_id)
+    if session.result is None:
+        raise HTTPException(status_code=404, detail="No result for this sitting.")
+
+    session.result.is_published = False
+    session.result.published_at = None
+    db.commit()
+    db.refresh(session)
+    return _to_result(session)
