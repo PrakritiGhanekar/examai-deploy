@@ -10,6 +10,13 @@ from sqlalchemy.orm import sessionmaker
 
 os.environ["JWT_SECRET_KEY"] = "test-secret-key"
 
+# TestClient runs the app's lifespan, which would start the auto-submit
+# scheduler. Its jobs open their own SessionLocal against the real database
+# rather than the per-test one get_db is overridden with, so the sweep would
+# run against dev data on every test. Auto-submission is tested by calling the
+# job directly instead of waiting on wall-clock time.
+os.environ["EXAMAI_DISABLE_SCHEDULER"] = "1"
+
 from app.database import Base, get_db
 from app.main import app
 from app.auth import hash_password

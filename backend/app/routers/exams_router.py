@@ -1,5 +1,4 @@
 from collections import Counter
-from datetime import timedelta
 from typing import Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -16,6 +15,8 @@ from ..auth import (
 )
 from ..database import get_db
 from ..paper import PaperGenerationError, generate_paper
+from ..scheduler import cancel_auto_submit, deadline_for, schedule_auto_submit
+from ..submission import finalise_session
 
 router = APIRouter(prefix="/exams", tags=["exams"])
 
@@ -547,13 +548,13 @@ def _deadline(exam: models.Exam, session: models.ExamSession):
     When this sitting must end, in server time: whichever comes first of the
     student's own duration counted from when they started, and the close of
     the exam window. None until the sitting has started.
+
+    Delegates to the scheduler's definition rather than repeating the formula.
+    The scheduler decides when a paper is auto-submitted and this decides when
+    the candidate is told to stop; two copies of that arithmetic would mean the
+    countdown could hit zero at a different moment from the submission.
     """
-    if session.started_at is None:
-        return None
-    deadline = session.started_at + timedelta(minutes=exam.duration_minutes)
-    if exam.scheduled_end and exam.scheduled_end < deadline:
-        deadline = exam.scheduled_end
-    return deadline
+    return deadline_for(exam, session)
 
 
 def _seconds_remaining(exam: models.Exam, session: models.ExamSession) -> int:
@@ -629,6 +630,13 @@ def get_my_paper(
         session.status = models.SessionStatus.in_progress
         db.commit()
         db.refresh(session)
+
+        # The clock is now running, so arm the job that will hand the paper in
+        # if the candidate does not. Armed here rather than at admission
+        # because the deadline is not knowable until started_at exists.
+        deadline = deadline_for(exam, session)
+        if deadline:
+            schedule_auto_submit(session.id, deadline)
 
     questions = _student_paper(db, exam, session.student_id)
 
@@ -722,14 +730,20 @@ def submit_exam(
 
     Submitting after time has expired is allowed on purpose — the answers were
     already refused once the clock ran out, and refusing the submit too would
-    strand the session open. Server-side auto-submit is Weeks 3-4.
+    strand the session open.
+
+    Goes through the same finalise_session the scheduler uses, so a paper
+    handed in by hand and one handed in by the clock are marked identically.
     """
     _get_exam_or_404(db, exam_id)
     _assert_started(session)
 
-    session.status = models.SessionStatus.submitted
-    session.submitted_at = utcnow()
-    db.commit()
+    # Disarm first: the job firing against an already-submitted session is
+    # harmless — it re-checks the status — but leaving it armed keeps a
+    # reference to a finished sitting alive until its deadline passes.
+    cancel_auto_submit(session.id)
+
+    finalise_session(db, session, auto=False)
     db.refresh(session)
     return session
 

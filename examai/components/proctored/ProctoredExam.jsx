@@ -1,0 +1,520 @@
+"use client";
+
+/**
+ * The exam itself: locked, timed, watched.
+ *
+ * Three things the layout is built around.
+ *
+ * The countdown is the server's. The number shown is anchored to
+ * `seconds_remaining` from the last server response and ticked down locally
+ * between responses; every save returns a fresh one, so a candidate who
+ * changes their system clock changes nothing but what their own screen says.
+ * The server refuses late answers regardless.
+ *
+ * The webcam panel is pinned and always visible. A monitor the candidate
+ * cannot see is worse than no monitor: they cannot tell they have wandered
+ * out of frame, and the first they learn of it is a flagged result. Showing
+ * the feed with its live status tags makes the invigilation legible to the
+ * person being invigilated.
+ *
+ * Warnings escalate but do not end the sitting. Nothing in this component
+ * terminates an exam — leaving the tab raises a warning and a flag for an
+ * examiner, and that is all. Automatically failing someone on a browser event
+ * would mean a dropped connection or a misfiring detector could end a real
+ * candidate's paper.
+ */
+
+import { useEffect, useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  Camera,
+  CheckCircle2,
+  Clock,
+  Eye,
+  Flag,
+  ImageIcon,
+  Loader2,
+  Lock,
+  Maximize,
+  ScanFace,
+  Send,
+  ShieldCheck,
+  Upload,
+  Users,
+  WifiOff,
+  X,
+} from "lucide-react";
+
+import { LIVE_PAPER, PROCTOR_STATUS } from "../../lib/mockData";
+import { COLORS, STATUS, formatClock } from "../../lib/theme";
+import { useProctorSession } from "../../lib/proctoring/useProctorSession";
+import { Badge, Button } from "../ui/primitives";
+
+/** Under this many seconds the clock turns red and stops being ignorable. */
+const URGENT_SECONDS = 300;
+
+// ---------------------------------------------------------------------------
+// Webcam monitor
+// ---------------------------------------------------------------------------
+
+function WebcamMonitor({ videoRef, status, demo }) {
+  const tags = [
+    {
+      key: "face",
+      ok: status.facePresent && status.faceCount === 1,
+      icon: status.faceCount > 1 ? Users : ScanFace,
+      okLabel: "Face verified",
+      badLabel: status.faceCount > 1 ? `${status.faceCount} faces in frame` : "Face not detected",
+    },
+    {
+      key: "gaze",
+      ok: status.gazeOnScreen,
+      icon: Eye,
+      okLabel: "Gaze tracking active",
+      badLabel: "Looking away from screen",
+    },
+    {
+      key: "link",
+      ok: status.connected,
+      icon: status.connected ? ShieldCheck : WifiOff,
+      okLabel: "Monitoring linked",
+      badLabel: "Reconnecting…",
+    },
+  ];
+
+  return (
+    <div className="rounded-lg border bg-white" style={{ borderColor: COLORS.border }}>
+      <div className="relative aspect-[4/3] overflow-hidden rounded-t-lg bg-[#1A1A1A]">
+        {demo ? (
+          // Screenshot mode: no camera is opened, so stand in for the feed
+          // rather than showing a dead black rectangle.
+          <div className="flex h-full w-full items-center justify-center">
+            <div className="text-center">
+              <Camera className="mx-auto h-7 w-7 text-white/40" aria-hidden="true" />
+              <p className="mt-1.5 text-[10px] text-white/50">Camera feed</p>
+            </div>
+          </div>
+        ) : (
+          <video
+            ref={videoRef}
+            muted
+            playsInline
+            className="h-full w-full scale-x-[-1] object-cover"
+            aria-label="Your webcam feed"
+          />
+        )}
+
+        <span className="absolute left-2 top-2 flex items-center gap-1 rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-medium text-white">
+          <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-[#FF5252]" aria-hidden="true" />
+          Recording flags
+        </span>
+
+        {!status.visionReady && !demo && (
+          <span className="absolute right-2 top-2 flex items-center gap-1 rounded bg-black/55 px-1.5 py-0.5 text-[10px] text-white">
+            <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
+            Starting
+          </span>
+        )}
+      </div>
+
+      <ul className="space-y-1 p-2">
+        {tags.map(({ key, ok, icon: Icon, okLabel, badLabel }) => (
+          <li
+            key={key}
+            className="flex items-center gap-1.5 rounded px-1.5 py-1 text-[10px] font-medium"
+            style={{
+              backgroundColor: ok ? STATUS.good.bg : STATUS.warning.bg,
+              color: ok ? STATUS.good.text : STATUS.warning.text,
+            }}
+          >
+            <Icon className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span className="truncate">{ok ? okLabel : badLabel}</span>
+          </li>
+        ))}
+      </ul>
+
+      <p className="border-t px-2 py-1.5 text-[9px] leading-snug" style={{ borderColor: COLORS.border, color: COLORS.inkFaint }}>
+        Analysis runs on this device. No video is uploaded — only the resulting flags.
+      </p>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Question rendering
+// ---------------------------------------------------------------------------
+
+function QuestionBody({ question, answer, onAnswer }) {
+  const words = (answer?.text_answer || "").trim().split(/\s+/).filter(Boolean).length;
+  const overLimit = question.word_limit && words > question.word_limit;
+
+  if (question.question_type === "mcq" || question.question_type === "multi_select") {
+    const selected = answer?.selected_option_ids || [];
+    const multi = question.question_type === "multi_select";
+
+    return (
+      <ul className="space-y-2">
+        {question.options.map((option) => {
+          const checked = selected.includes(option.id);
+          return (
+            <li key={option.id}>
+              <label
+                className="flex cursor-pointer items-start gap-2.5 rounded border px-3 py-2.5 transition-colors hover:bg-[#FAFAFA]"
+                style={{
+                  borderColor: checked ? COLORS.accent : COLORS.borderStrong,
+                  backgroundColor: checked ? COLORS.accentSoft : "#FFFFFF",
+                }}
+              >
+                <input
+                  type={multi ? "checkbox" : "radio"}
+                  name={`q-${question.id}`}
+                  checked={checked}
+                  onChange={() => {
+                    const next = multi
+                      ? checked
+                        ? selected.filter((id) => id !== option.id)
+                        : [...selected, option.id]
+                      : [option.id];
+                    onAnswer({ selected_option_ids: next });
+                  }}
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[#6264A7]"
+                />
+                <span className="text-sm">{option.text}</span>
+              </label>
+            </li>
+          );
+        })}
+      </ul>
+    );
+  }
+
+  if (question.question_type === "image_upload") {
+    return (
+      <div
+        className="flex flex-col items-center justify-center rounded-lg border-2 border-dashed px-4 py-10 text-center"
+        style={{ borderColor: COLORS.borderStrong, backgroundColor: "#FAFAFA" }}
+      >
+        <ImageIcon className="h-7 w-7" style={{ color: COLORS.inkFaint }} aria-hidden="true" />
+        <p className="mt-2 text-xs font-medium">Photograph your working and upload it</p>
+        <p className="mt-0.5 text-[11px]" style={{ color: COLORS.inkMuted }}>
+          JPEG, PNG or WEBP · up to 8 MB
+        </p>
+        <Button variant="secondary" className="mt-2.5">
+          <Upload className="h-3.5 w-3.5" /> Choose an image
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <textarea
+        rows={question.question_type === "long_answer" ? 12 : 4}
+        value={answer?.text_answer || ""}
+        onChange={(event) => onAnswer({ text_answer: event.target.value })}
+        placeholder="Type your answer…"
+        className="w-full resize-y rounded border px-3 py-2.5 text-sm leading-relaxed outline-none focus:border-[#6264A7]"
+        style={{ borderColor: overLimit ? STATUS.critical.border : COLORS.borderStrong }}
+      />
+      {question.word_limit && (
+        <p
+          className="mt-1 text-right text-[11px] tabular-nums"
+          style={{ color: overLimit ? STATUS.critical.text : COLORS.inkFaint }}
+        >
+          {words} / {question.word_limit} words
+          {overLimit && " — over the limit, this will not save"}
+        </p>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+
+export default function ProctoredExam({ examId = 41, demo = true, onExit }) {
+  const paper = LIVE_PAPER;
+  const [index, setIndex] = useState(3);
+  const [answers, setAnswers] = useState(() =>
+    Object.fromEntries(paper.answers.map((a) => [a.question_id, a]))
+  );
+  const [saveState, setSaveState] = useState("saved");
+  const [confirming, setConfirming] = useState(false);
+  const [dismissedWarning, setDismissedWarning] = useState(false);
+
+  const { videoRef, status, requestFullscreen } = useProctorSession({ examId, demo });
+  const liveStatus = demo
+    ? {
+        ...status,
+        // Server-side values the demo hook never receives, because no socket
+        // is opened. Everything else — face presence, gaze, connection — comes
+        // from the hook, so the indicators still animate.
+        suspicionScore: PROCTOR_STATUS.suspicion_score,
+        warningsIssued: PROCTOR_STATUS.warnings_issued,
+        maxWarnings: PROCTOR_STATUS.max_warnings,
+        message: PROCTOR_STATUS.message,
+      }
+    : status;
+
+  // The clock is anchored to the server's number and ticked locally between
+  // responses. Every save replaces the anchor, so drift cannot accumulate.
+  const [seconds, setSeconds] = useState(paper.seconds_remaining);
+  useEffect(() => {
+    const timer = setInterval(() => setSeconds((s) => Math.max(0, s - 1)), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const question = paper.questions[index];
+  const answered = useMemo(
+    () =>
+      new Set(
+        Object.entries(answers)
+          .filter(([, a]) => a?.selected_option_ids?.length || a?.text_answer?.trim() || a?.image_answer_url)
+          .map(([id]) => Number(id))
+      ),
+    [answers]
+  );
+
+  const urgent = seconds <= URGENT_SECONDS;
+
+  const recordAnswer = (patch) => {
+    setAnswers((current) => ({
+      ...current,
+      [question.id]: { ...(current[question.id] || { question_id: question.id }), ...patch },
+    }));
+    // The real component PUTs to /exams/{id}/answers/{qid} here and takes the
+    // fresh seconds_remaining off the acknowledgement.
+    setSaveState("saving");
+    setTimeout(() => setSaveState("saved"), 600);
+  };
+
+  const showWarning = liveStatus.message && !dismissedWarning;
+
+  return (
+    <div className="flex min-h-screen flex-col" style={{ backgroundColor: COLORS.canvas, color: COLORS.ink }}>
+      {/* ---------- locked header ---------- */}
+      <header className="sticky top-0 z-20 border-b bg-white" style={{ borderColor: COLORS.border }}>
+        <div className="flex items-center justify-between gap-4 px-4 py-2.5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Lock className="h-4 w-4 shrink-0" style={{ color: COLORS.accent }} aria-hidden="true" />
+            <div className="min-w-0">
+              <p className="truncate text-sm font-semibold leading-tight">{paper.title}</p>
+              <p className="text-[11px] leading-tight" style={{ color: COLORS.inkMuted }}>
+                {paper.subject} · {paper.questions.length} questions
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <span className="hidden items-center gap-1.5 text-[11px] sm:flex" style={{ color: COLORS.inkMuted }}>
+              {saveState === "saving" ? (
+                <>
+                  <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" /> Saving…
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 className="h-3 w-3" style={{ color: STATUS.good.text }} aria-hidden="true" /> All answers saved
+                </>
+              )}
+            </span>
+
+            <div
+              className="flex items-center gap-1.5 rounded border px-2.5 py-1"
+              style={{
+                borderColor: urgent ? STATUS.critical.border : COLORS.borderStrong,
+                backgroundColor: urgent ? STATUS.critical.bg : "#FFFFFF",
+              }}
+            >
+              <Clock className="h-3.5 w-3.5" style={{ color: urgent ? STATUS.critical.text : COLORS.inkMuted }} aria-hidden="true" />
+              <span
+                className="text-sm font-semibold tabular-nums"
+                style={{ color: urgent ? STATUS.critical.text : COLORS.ink }}
+              >
+                {formatClock(seconds)}
+              </span>
+            </div>
+
+            <Button variant="secondary" onClick={requestFullscreen} className="hidden sm:inline-flex">
+              <Maximize className="h-3.5 w-3.5" /> Fullscreen
+            </Button>
+            <Button variant="primary" onClick={() => setConfirming(true)}>
+              <Send className="h-3.5 w-3.5" /> Submit
+            </Button>
+          </div>
+        </div>
+
+        {/* Warning strip. Escalates in tone but never ends the sitting. */}
+        {showWarning && (
+          <div
+            className="flex items-center gap-2 border-t px-4 py-2 text-xs"
+            style={{
+              borderColor: STATUS.warning.border,
+              backgroundColor: STATUS.warning.bg,
+              color: STATUS.warning.text,
+            }}
+            role="alert"
+          >
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="flex-1">{liveStatus.message}</span>
+            <span className="tabular-nums">
+              Warning {liveStatus.warningsIssued} of {liveStatus.maxWarnings}
+            </span>
+            <button onClick={() => setDismissedWarning(true)} className="rounded p-0.5" aria-label="Dismiss warning">
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+      </header>
+
+      <div className="mx-auto flex w-full max-w-[1280px] flex-1 gap-4 px-4 py-4">
+        {/* ---------- navigator ---------- */}
+        <nav className="hidden w-[176px] shrink-0 lg:block">
+          <div className="sticky top-[76px] space-y-3">
+            <div className="rounded-lg border bg-white p-3" style={{ borderColor: COLORS.border }}>
+              <p className="mb-2 text-[11px] font-medium" style={{ color: COLORS.inkMuted }}>
+                Questions
+              </p>
+              <div className="grid grid-cols-5 gap-1.5">
+                {paper.questions.map((q, i) => {
+                  const done = answered.has(q.id);
+                  const current = i === index;
+                  return (
+                    <button
+                      key={q.id}
+                      onClick={() => setIndex(i)}
+                      className="flex h-7 items-center justify-center rounded border text-[11px] font-medium tabular-nums transition-colors"
+                      style={{
+                        borderColor: current ? COLORS.accent : done ? STATUS.good.border : COLORS.borderStrong,
+                        backgroundColor: current ? COLORS.accent : done ? STATUS.good.bg : "#FFFFFF",
+                        color: current ? "#FFFFFF" : done ? STATUS.good.text : COLORS.inkMuted,
+                      }}
+                      aria-label={`Question ${i + 1}${done ? ", answered" : ", not answered"}`}
+                      aria-current={current ? "step" : undefined}
+                    >
+                      {i + 1}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="mt-2.5 text-[11px] tabular-nums" style={{ color: COLORS.inkMuted }}>
+                {answered.size} of {paper.questions.length} answered
+              </p>
+            </div>
+
+            <WebcamMonitor videoRef={videoRef} status={liveStatus} demo={demo} />
+          </div>
+        </nav>
+
+        {/* ---------- the question ---------- */}
+        <main className="min-w-0 flex-1">
+          <div className="rounded-lg border bg-white" style={{ borderColor: COLORS.border }}>
+            <header
+              className="flex items-start justify-between gap-3 border-b px-5 py-3"
+              style={{ borderColor: COLORS.border }}
+            >
+              <div>
+                <p className="text-[11px]" style={{ color: COLORS.inkMuted }}>
+                  Question {index + 1} of {paper.questions.length}
+                </p>
+                <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                  <Badge tone={{ ...STATUS.neutral, key: "neutral" }} icon={false}>
+                    {question.question_type.replace(/_/g, " ")}
+                  </Badge>
+                  <span className="text-[11px] tabular-nums" style={{ color: COLORS.inkMuted }}>
+                    {question.max_marks} marks
+                  </span>
+                  {question.negative_marks > 0 && (
+                    <Badge tone={{ ...STATUS.warning, key: "warning" }}>
+                      −{question.negative_marks} if wrong
+                    </Badge>
+                  )}
+                </div>
+              </div>
+              {answered.has(question.id) && (
+                <Badge tone={{ ...STATUS.good, key: "good" }}>Answered</Badge>
+              )}
+            </header>
+
+            <div className="px-5 py-4">
+              <p className="mb-4 text-sm leading-relaxed">{question.prompt}</p>
+              <QuestionBody
+                question={question}
+                answer={answers[question.id]}
+                onAnswer={recordAnswer}
+              />
+            </div>
+
+            <footer
+              className="flex items-center justify-between gap-3 border-t px-5 py-3"
+              style={{ borderColor: COLORS.border }}
+            >
+              <Button variant="secondary" disabled={index === 0} onClick={() => setIndex((i) => i - 1)}>
+                Previous
+              </Button>
+              <span className="text-[11px]" style={{ color: COLORS.inkFaint }}>
+                Answers save as you type
+              </span>
+              <Button
+                variant="secondary"
+                disabled={index === paper.questions.length - 1}
+                onClick={() => setIndex((i) => i + 1)}
+              >
+                Next
+              </Button>
+            </footer>
+          </div>
+        </main>
+      </div>
+
+      {/* ---------- submit confirmation ---------- */}
+      {confirming && (
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/35 px-4">
+          <div className="w-full max-w-md rounded-lg bg-white p-5 shadow-xl" role="dialog" aria-modal="true">
+            <h2 className="text-sm font-semibold">Submit your paper?</h2>
+            <p className="mt-1.5 text-xs leading-relaxed" style={{ color: COLORS.inkMuted }}>
+              You have answered <strong>{answered.size} of {paper.questions.length}</strong> questions with{" "}
+              <strong>{formatClock(seconds)}</strong> remaining. Once submitted you cannot return to this
+              paper.
+            </p>
+
+            {answered.size < paper.questions.length && (
+              <div
+                className="mt-3 flex items-start gap-2 rounded border px-3 py-2 text-[11px]"
+                style={{ borderColor: STATUS.warning.border, backgroundColor: STATUS.warning.bg, color: STATUS.warning.text }}
+              >
+                <Flag className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  {paper.questions.length - answered.size} question
+                  {paper.questions.length - answered.size === 1 ? " is" : "s are"} unanswered. Unanswered
+                  questions score zero and are never penalised.
+                </span>
+              </div>
+            )}
+
+            <div className="mt-4 flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setConfirming(false)}>
+                Keep working
+              </Button>
+              <Button variant="primary" onClick={onExit}>
+                <Send className="h-3.5 w-3.5" /> Submit paper
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* A second browser taking the sitting over is the one state that does
+          block the screen — two live copies of one paper cannot both be real. */}
+      {liveStatus.displaced && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 px-4">
+          <div className="max-w-sm rounded-lg bg-white p-6 text-center">
+            <AlertTriangle className="mx-auto h-8 w-8" style={{ color: STATUS.critical.text }} aria-hidden="true" />
+            <h2 className="mt-2 text-sm font-semibold">This exam was opened elsewhere</h2>
+            <p className="mt-1.5 text-xs" style={{ color: COLORS.inkMuted }}>
+              Your sitting is now running in another window. Close this one and continue there.
+            </p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
