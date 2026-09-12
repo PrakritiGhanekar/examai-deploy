@@ -5,17 +5,33 @@ import { useSearchParams } from "next/navigation";
 
 import ExaminerWorkspace from "../../../components/examiner/ExaminerWorkspace";
 import ExamCreationWorkspace from "../../../components/builder/ExamCreationWorkspace";
-import { DEMO_EXAMINER } from "../../../lib/mockData";
+import {
+  DEMO_EXAMINER,
+  EXAMINER_OVERVIEW,
+  EXAM_SUMMARIES,
+  FLAGGED_SESSIONS,
+  GRADING_QUEUE,
+  RESULTS,
+  SCORE_DISTRIBUTION,
+} from "../../../lib/mockData";
 
 /**
- * ?tab=queue opens the grading queue, ?answer=9041 opens that answer's review
- * drawer — so every state of this screen has a URL and can be captured without
- * a click.
+ * Same component the live /examiner route renders — the only difference is
+ * that `data` is supplied here, which short-circuits every fetch. That is why
+ * this page works with the backend stopped.
  *
- * useSearchParams opts a route out of static prerendering unless it sits under
- * a Suspense boundary, so the reader is split out below and the page shell
- * still prerenders.
+ * ?tab=queue and ?answer=9041 address the tab and the review drawer, so each
+ * state has a URL and can be captured without a click.
  */
+const DEMO_DATA = {
+  overview: EXAMINER_OVERVIEW,
+  exams: EXAM_SUMMARIES,
+  queue: GRADING_QUEUE,
+  results: RESULTS,
+  flagged: FLAGGED_SESSIONS,
+  distribution: SCORE_DISTRIBUTION,
+};
+
 function ExaminerDemo() {
   const params = useSearchParams();
   const [creating, setCreating] = useState(false);
@@ -25,6 +41,7 @@ function ExaminerDemo() {
   ) : (
     <ExaminerWorkspace
       user={DEMO_EXAMINER}
+      data={DEMO_DATA}
       onCreateExam={() => setCreating(true)}
       initialTab={params.get("tab") || "overview"}
       initialAnswerId={params.get("answer")}

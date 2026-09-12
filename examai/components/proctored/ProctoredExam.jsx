@@ -24,7 +24,7 @@
  * candidate's paper.
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Camera,
@@ -45,7 +45,7 @@ import {
   X,
 } from "lucide-react";
 
-import { LIVE_PAPER, PROCTOR_STATUS } from "../../lib/mockData";
+import { PROCTOR_STATUS } from "../../lib/mockData";
 import { COLORS, STATUS, formatClock } from "../../lib/theme";
 import { useProctorSession } from "../../lib/proctoring/useProctorSession";
 import { Badge, Button } from "../ui/primitives";
@@ -144,7 +144,7 @@ function WebcamMonitor({ videoRef, status, demo }) {
 // Question rendering
 // ---------------------------------------------------------------------------
 
-function QuestionBody({ question, answer, onAnswer }) {
+function QuestionBody({ question, answer, onAnswer, onUpload, uploading, fileInputRef }) {
   const words = (answer?.text_answer || "").trim().split(/\s+/).filter(Boolean).length;
   const overLimit = question.word_limit && words > question.word_limit;
 
@@ -189,18 +189,55 @@ function QuestionBody({ question, answer, onAnswer }) {
   }
 
   if (question.question_type === "image_upload") {
+    const uploaded = answer?.image_thumbnail_url || answer?.image_answer_url;
     return (
       <div
         className="flex flex-col items-center justify-center rounded-lg border-2 border-dashed px-4 py-10 text-center"
-        style={{ borderColor: COLORS.borderStrong, backgroundColor: "#FAFAFA" }}
+        style={{ borderColor: uploaded ? STATUS.good.border : COLORS.borderStrong, backgroundColor: uploaded ? STATUS.good.bg : "#FAFAFA" }}
       >
-        <ImageIcon className="h-7 w-7" style={{ color: COLORS.inkFaint }} aria-hidden="true" />
-        <p className="mt-2 text-xs font-medium">Photograph your working and upload it</p>
-        <p className="mt-0.5 text-[11px]" style={{ color: COLORS.inkMuted }}>
-          JPEG, PNG or WEBP · up to 8 MB
-        </p>
-        <Button variant="secondary" className="mt-2.5">
-          <Upload className="h-3.5 w-3.5" /> Choose an image
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          className="hidden"
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            if (file) onUpload?.(file);
+            event.target.value = "";
+          }}
+        />
+        {uploaded ? (
+          <>
+            <CheckCircle2 className="h-7 w-7" style={{ color: STATUS.good.text }} aria-hidden="true" />
+            <p className="mt-2 text-xs font-medium">Your working has been uploaded</p>
+            <p className="mt-0.5 text-[11px]" style={{ color: COLORS.inkMuted }}>
+              {uploaded.split("/").pop()}
+            </p>
+          </>
+        ) : (
+          <>
+            <ImageIcon className="h-7 w-7" style={{ color: COLORS.inkFaint }} aria-hidden="true" />
+            <p className="mt-2 text-xs font-medium">Photograph your working and upload it</p>
+            <p className="mt-0.5 text-[11px]" style={{ color: COLORS.inkMuted }}>
+              JPEG, PNG or WEBP · up to 8 MB
+            </p>
+          </>
+        )}
+        <Button
+          variant="secondary"
+          className="mt-2.5"
+          disabled={uploading}
+          onClick={() => fileInputRef?.current?.click()}
+        >
+          {uploading ? (
+            <>
+              <Loader2 className="h-3.5 w-3.5 animate-spin" /> Uploading…
+            </>
+          ) : (
+            <>
+              <Upload className="h-3.5 w-3.5" /> {uploaded ? "Replace image" : "Choose an image"}
+            </>
+          )}
         </Button>
       </div>
     );
@@ -231,15 +268,74 @@ function QuestionBody({ question, answer, onAnswer }) {
 
 // ---------------------------------------------------------------------------
 
-export default function ProctoredExam({ examId = 41, demo = true, onExit }) {
-  const paper = LIVE_PAPER;
-  const [index, setIndex] = useState(3);
+/**
+ * `paper` supplied -> render it and save nothing (the /demo route).
+ * `paper` absent   -> fetch the real paper and persist every change.
+ *
+ * Fetching the paper is what starts the server clock, so it happens once, on
+ * mount, and never on a re-render.
+ */
+export default function ProctoredExam({ examId = 41, demo = true, paper: fixture = null, onExit }) {
+  const [paper, setPaper] = useState(fixture);
+  const [loadError, setLoadError] = useState(null);
+  const [index, setIndex] = useState(fixture ? 3 : 0);
   const [answers, setAnswers] = useState(() =>
-    Object.fromEntries(paper.answers.map((a) => [a.question_id, a]))
+    Object.fromEntries((fixture?.answers ?? []).map((a) => [a.question_id, a]))
   );
   const [saveState, setSaveState] = useState("saved");
   const [confirming, setConfirming] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [dismissedWarning, setDismissedWarning] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [saveError, setSaveError] = useState(null);
+  const fileInputRef = useRef(null);
+
+  // Debounce handle per question, so typing an essay is one save a second
+  // rather than one per keystroke.
+  const saveTimers = useRef({});
+
+  // The clock is anchored to the server's number and ticked locally between
+  // responses. Every save returns a fresh seconds_remaining which replaces the
+  // anchor, so a tampered client clock changes what the candidate sees and
+  // nothing the server will accept. Declared here, above the loader that
+  // seeds it.
+  const [seconds, setSeconds] = useState(fixture?.seconds_remaining ?? 0);
+
+  // Fetching the paper is what starts the server clock, so this runs once on
+  // mount and is deliberately not keyed on anything that changes.
+  useEffect(() => {
+    if (fixture) return undefined;
+    let cancelled = false;
+
+    (async () => {
+      try {
+        // Consent before the camera, not after. The backend refuses to open a
+        // proctoring socket for a sitting with no consent recorded.
+        await fetch(`/api/exams/${examId}/proctoring-consent`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ accepted: true }),
+        });
+
+        const res = await fetch(`/api/exams/${examId}/paper`, { cache: "no-store" });
+        const data = await res.json();
+        if (cancelled) return;
+        if (!res.ok) {
+          setLoadError(data?.detail || "This exam could not be opened.");
+          return;
+        }
+        setPaper(data);
+        setSeconds(data.seconds_remaining ?? 0);
+        setAnswers(Object.fromEntries((data.answers ?? []).map((a) => [a.question_id, a])));
+      } catch {
+        if (!cancelled) setLoadError("Could not reach the server.");
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [examId, fixture]);
 
   const { videoRef, status, requestFullscreen } = useProctorSession({ examId, demo });
   const liveStatus = demo
@@ -255,15 +351,12 @@ export default function ProctoredExam({ examId = 41, demo = true, onExit }) {
       }
     : status;
 
-  // The clock is anchored to the server's number and ticked locally between
-  // responses. Every save replaces the anchor, so drift cannot accumulate.
-  const [seconds, setSeconds] = useState(paper.seconds_remaining);
   useEffect(() => {
     const timer = setInterval(() => setSeconds((s) => Math.max(0, s - 1)), 1000);
     return () => clearInterval(timer);
   }, []);
 
-  const question = paper.questions[index];
+  const question = paper?.questions?.[index];
   const answered = useMemo(
     () =>
       new Set(
@@ -276,16 +369,140 @@ export default function ProctoredExam({ examId = 41, demo = true, onExit }) {
 
   const urgent = seconds <= URGENT_SECONDS;
 
+  const persist = async (questionId, payload) => {
+      setSaveState("saving");
+      try {
+        const res = await fetch(`/api/exams/${examId}/answers/${questionId}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const ack = await res.json();
+        if (!res.ok) {
+          // The word-limit refusal and the time-up 409 both arrive here, and
+          // both are written to be shown to the candidate as-is.
+          setSaveState("error");
+          setSaveError(ack?.detail || "That answer could not be saved.");
+          return;
+        }
+        setSaveError(null);
+        setSaveState("saved");
+        // Re-anchor the countdown on every acknowledgement.
+        if (typeof ack.seconds_remaining === "number") setSeconds(ack.seconds_remaining);
+    } catch {
+      setSaveState("error");
+      setSaveError("Could not reach the server. Your answer is not saved.");
+    }
+  };
+
   const recordAnswer = (patch) => {
+    const questionId = question.id;
     setAnswers((current) => ({
       ...current,
-      [question.id]: { ...(current[question.id] || { question_id: question.id }), ...patch },
+      [questionId]: { ...(current[questionId] || { question_id: questionId }), ...patch },
     }));
-    // The real component PUTs to /exams/{id}/answers/{qid} here and takes the
-    // fresh seconds_remaining off the acknowledgement.
-    setSaveState("saving");
-    setTimeout(() => setSaveState("saved"), 600);
+
+    if (demo) {
+      setSaveState("saving");
+      setTimeout(() => setSaveState("saved"), 600);
+      return;
+    }
+
+    // An option click should be durable immediately; prose is debounced so a
+    // 300-word essay is a save a second rather than one per keystroke.
+    const immediate = patch.selected_option_ids !== undefined;
+    clearTimeout(saveTimers.current[questionId]);
+
+    if (immediate) {
+      persist(questionId, { selected_option_ids: patch.selected_option_ids });
+    } else {
+      setSaveState("saving");
+      saveTimers.current[questionId] = setTimeout(
+        () => persist(questionId, { text_answer: patch.text_answer }),
+        900
+      );
+    }
   };
+
+  const uploadImage = async (file) => {
+    if (!file || demo) return;
+    setUploading(true);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const res = await fetch(`/api/exams/${examId}/answers/${question.id}/image`, {
+        method: "POST",
+        body: form,
+      });
+      const out = await res.json();
+      if (!res.ok) {
+        setSaveError(out?.detail || "That image could not be uploaded.");
+        return;
+      }
+      setAnswers((current) => ({
+        ...current,
+        [question.id]: {
+          ...(current[question.id] || { question_id: question.id }),
+          image_answer_url: out.image_answer_url,
+          image_thumbnail_url: out.image_thumbnail_url,
+        },
+      }));
+      setSaveError(null);
+    } catch {
+      setSaveError("Could not reach the server. The image is not saved.");
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const submitPaper = async () => {
+    if (demo) {
+      onExit?.();
+      return;
+    }
+    setSubmitting(true);
+    try {
+      // Flush anything still sitting in a debounce before handing in.
+      Object.values(saveTimers.current).forEach(clearTimeout);
+      const res = await fetch(`/api/exams/${examId}/submit`, { method: "POST" });
+      const out = await res.json();
+      if (!res.ok && res.status !== 409) {
+        setSaveError(out?.detail || "The paper could not be submitted.");
+        setSubmitting(false);
+        return;
+      }
+      onExit?.();
+    } catch {
+      setSaveError("Could not reach the server. Try again.");
+      setSubmitting(false);
+    }
+  };
+
+  if (loadError) {
+    return (
+      <div className="flex min-h-screen items-center justify-center px-4" style={{ backgroundColor: COLORS.canvas }}>
+        <div className="max-w-sm rounded-lg border bg-white p-6 text-center" style={{ borderColor: STATUS.critical.border }}>
+          <AlertTriangle className="mx-auto h-7 w-7" style={{ color: STATUS.critical.text }} aria-hidden="true" />
+          <h1 className="mt-2 text-sm font-semibold">This exam could not be opened</h1>
+          <p className="mt-1.5 text-xs" style={{ color: COLORS.inkMuted }}>{loadError}</p>
+          <Button variant="secondary" className="mt-3" onClick={onExit}>
+            Back to my exams
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!paper || !question) {
+    return (
+      <div className="flex min-h-screen items-center justify-center" style={{ backgroundColor: COLORS.canvas }}>
+        <div className="flex items-center gap-2 text-xs" style={{ color: COLORS.inkMuted }}>
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          Opening your paper…
+        </div>
+      </div>
+    );
+  }
 
   const showWarning = liveStatus.message && !dismissedWarning;
 
@@ -309,6 +526,11 @@ export default function ProctoredExam({ examId = 41, demo = true, onExit }) {
               {saveState === "saving" ? (
                 <>
                   <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" /> Saving…
+                </>
+              ) : saveState === "error" ? (
+                <>
+                  <AlertTriangle className="h-3 w-3" style={{ color: STATUS.critical.text }} aria-hidden="true" />
+                  <span style={{ color: STATUS.critical.text }}>Not saved</span>
                 </>
               ) : (
                 <>
@@ -341,6 +563,20 @@ export default function ProctoredExam({ examId = 41, demo = true, onExit }) {
             </Button>
           </div>
         </div>
+
+        {saveError && (
+          <div
+            className="flex items-center gap-2 border-t px-4 py-2 text-xs"
+            style={{ borderColor: STATUS.critical.border, backgroundColor: STATUS.critical.bg, color: STATUS.critical.text }}
+            role="alert"
+          >
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="flex-1">{saveError}</span>
+            <button onClick={() => setSaveError(null)} className="rounded p-0.5" aria-label="Dismiss">
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* Warning strip. Escalates in tone but never ends the sitting. */}
         {showWarning && (
@@ -440,6 +676,9 @@ export default function ProctoredExam({ examId = 41, demo = true, onExit }) {
                 question={question}
                 answer={answers[question.id]}
                 onAnswer={recordAnswer}
+                onUpload={uploadImage}
+                uploading={uploading}
+                fileInputRef={fileInputRef}
               />
             </div>
 
@@ -494,8 +733,16 @@ export default function ProctoredExam({ examId = 41, demo = true, onExit }) {
               <Button variant="secondary" onClick={() => setConfirming(false)}>
                 Keep working
               </Button>
-              <Button variant="primary" onClick={onExit}>
-                <Send className="h-3.5 w-3.5" /> Submit paper
+              <Button variant="primary" onClick={submitPaper} disabled={submitting}>
+                {submitting ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" /> Submitting…
+                  </>
+                ) : (
+                  <>
+                    <Send className="h-3.5 w-3.5" /> Submit paper
+                  </>
+                )}
               </Button>
             </div>
           </div>

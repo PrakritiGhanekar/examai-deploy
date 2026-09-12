@@ -614,20 +614,5 @@ export const PROCTOR_STATUS = {
   message: "You left the exam window for 12 seconds. This has been recorded for examiner review.",
 };
 
-/** Parsed output of a dropped DOCX, for the document-upload tab. */
-export const PARSED_DOCUMENT = {
-  filename: "DS_Midterm_QuestionBank.docx",
-  size_kb: 148,
-  detected: { mcq: 12, multi_select: 3, short_answer: 3, long_answer: 2 },
-  questions: [
-    { prompt: "What is the average-case time complexity of a lookup in a balanced BST?", type: "mcq", marks: 2, options: 4, confidence: 0.96 },
-    { prompt: "Which of the following are true of a binary min-heap?", type: "multi_select", marks: 3, options: 4, confidence: 0.93 },
-    { prompt: "State the worst-case complexity of search in an unbalanced BST, and say why.", type: "short_answer", marks: 3, options: 0, confidence: 0.88 },
-    { prompt: "Explain why an AVL tree performs a rotation after insertion.", type: "long_answer", marks: 8, options: 0, confidence: 0.91 },
-    // Deliberately low: the review step exists because parsing is not reliable.
-    { prompt: "Trace the insertion of 30, 20, 10 into an empty AVL tree…", type: "long_answer", marks: 6, options: 0, confidence: 0.44 },
-  ],
-};
-
 export const DEMO_EXAMINER = { name: "Prakriti Ghanekar", role: "Examiner" };
 export const DEMO_STUDENT = { name: "Ritika Deshpande", role: "Student" };

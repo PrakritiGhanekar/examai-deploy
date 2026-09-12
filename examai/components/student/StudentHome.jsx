@@ -22,15 +22,19 @@ import {
   CheckCircle2,
   ClipboardList,
   Clock,
+  Loader2,
   LogOut,
   MonitorCheck,
   ShieldCheck,
   Wifi,
 } from "lucide-react";
 
-import { STUDENT_CARDS } from "../../lib/mockData";
+import { useState } from "react";
+
+import { useApiData } from "../../lib/api";
 import { COLORS, EXAM_STATE, SCORE_BANDS, STATUS, formatClock, scoreBandIndex } from "../../lib/theme";
 import { Avatar, Badge, Button, HeroFigure, Panel } from "../ui/primitives";
+import FeedbackDrawer from "./FeedbackDrawer";
 
 const SYSTEM_CHECKS = [
   { label: "Camera", ok: true, icon: Camera },
@@ -49,7 +53,7 @@ function formatWhen(iso) {
   });
 }
 
-function ExamCard({ card, onEnter }) {
+function ExamCard({ card, onEnter, onViewFeedback }) {
   const state = EXAM_STATE[card.state] || EXAM_STATE.scheduled;
   const live = card.state === "in_progress";
   const published = card.state === "published";
@@ -143,7 +147,7 @@ function ExamCard({ card, onEnter }) {
             Start exam <ArrowRight className="h-3.5 w-3.5" />
           </Button>
         ) : published ? (
-          <Button variant="secondary" className="w-full">
+          <Button variant="secondary" className="w-full" onClick={() => onViewFeedback(card.exam_id)}>
             View feedback
           </Button>
         ) : (
@@ -156,10 +160,18 @@ function ExamCard({ card, onEnter }) {
   );
 }
 
-export default function StudentHome({ user, onLogout, onEnterExam }) {
-  const live = STUDENT_CARDS.filter((c) => c.state === "in_progress" || c.state === "available");
-  const upcoming = STUDENT_CARDS.filter((c) => c.state === "scheduled");
-  const done = STUDENT_CARDS.filter((c) => ["submitted", "under_review", "published"].includes(c.state));
+/**
+ * `cards` present -> render them and make no request (the /demo route).
+ * `cards` absent  -> load /dashboard/student.
+ */
+export default function StudentHome({ user, onLogout, onEnterExam, cards = null }) {
+  const [feedbackExamId, setFeedbackExamId] = useState(null);
+  const { data, loading, error } = useApiData("/dashboard/student", { fallback: cards });
+  const rows = data ?? [];
+
+  const live = rows.filter((c) => c.state === "in_progress" || c.state === "available");
+  const upcoming = rows.filter((c) => c.state === "scheduled");
+  const done = rows.filter((c) => ["submitted", "under_review", "published"].includes(c.state));
 
   const published = done.filter((c) => c.state === "published");
   const average =
@@ -200,8 +212,43 @@ export default function StudentHome({ user, onLogout, onEnterExam }) {
       </header>
 
       <main className="mx-auto max-w-[1100px] space-y-5 px-4 py-5 sm:px-6">
+        {loading && (
+          <div
+            className="flex items-center justify-center gap-2 rounded-lg border bg-white py-12 text-xs"
+            style={{ borderColor: COLORS.border, color: COLORS.inkMuted }}
+          >
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            Loading your exams…
+          </div>
+        )}
+
+        {error && (
+          <div
+            className="rounded-lg border px-4 py-3 text-xs"
+            style={{ borderColor: STATUS.critical.border, backgroundColor: STATUS.critical.bg, color: STATUS.critical.text }}
+          >
+            {error}
+          </div>
+        )}
+
+        {!loading && !error && rows.length === 0 && (
+          <div
+            className="rounded-lg border bg-white px-4 py-12 text-center"
+            style={{ borderColor: COLORS.border }}
+          >
+            <BookOpen className="mx-auto h-7 w-7" style={{ color: COLORS.inkFaint }} aria-hidden="true" />
+            <p className="mt-2 text-xs font-medium">No exams yet</p>
+            <p className="mt-0.5 text-[11px]" style={{ color: COLORS.inkMuted }}>
+              Published exams appear here when your examiner schedules one.
+            </p>
+          </div>
+        )}
+
         {/* Hero: the single number this view leads with. */}
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,240px)_minmax(0,1fr)]">
+        <div
+          className="grid gap-4 lg:grid-cols-[minmax(0,240px)_minmax(0,1fr)]"
+          hidden={loading || !!error || rows.length === 0}
+        >
           <Panel bodyClass="p-4">
             <HeroFigure
               label="Average across published results"
@@ -247,7 +294,7 @@ export default function StudentHome({ user, onLogout, onEnterExam }) {
             </h2>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {live.map((card) => (
-                <ExamCard key={card.exam_id} card={card} onEnter={onEnterExam} />
+                <ExamCard key={card.exam_id} card={card} onEnter={() => onEnterExam?.(card.exam_id)} onViewFeedback={setFeedbackExamId} />
               ))}
             </div>
           </section>
@@ -261,7 +308,7 @@ export default function StudentHome({ user, onLogout, onEnterExam }) {
             </h2>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {upcoming.map((card) => (
-                <ExamCard key={card.exam_id} card={card} onEnter={onEnterExam} />
+                <ExamCard key={card.exam_id} card={card} onEnter={() => onEnterExam?.(card.exam_id)} onViewFeedback={setFeedbackExamId} />
               ))}
             </div>
           </section>
@@ -275,12 +322,16 @@ export default function StudentHome({ user, onLogout, onEnterExam }) {
             </h2>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {done.map((card) => (
-                <ExamCard key={card.exam_id} card={card} onEnter={onEnterExam} />
+                <ExamCard key={card.exam_id} card={card} onEnter={() => onEnterExam?.(card.exam_id)} onViewFeedback={setFeedbackExamId} />
               ))}
             </div>
           </section>
         )}
       </main>
+
+      {feedbackExamId && (
+        <FeedbackDrawer examId={feedbackExamId} onClose={() => setFeedbackExamId(null)} />
+      )}
     </div>
   );
 }

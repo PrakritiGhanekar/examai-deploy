@@ -13,7 +13,7 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import case, func
 from sqlalchemy.orm import Session, joinedload
 
@@ -334,3 +334,105 @@ def student_dashboard(
             )
         )
     return cards
+
+
+@router.get("/student/results/{exam_id}", response_model=schemas.StudentResultFeedbackOut)
+def student_result_feedback(
+    exam_id: int,
+    db: Session = Depends(get_db),
+    student: models.User = Depends(get_current_user),
+):
+    """
+    A candidate's own marked paper, once the result is published.
+
+    Three things this refuses to do, each deliberate:
+
+    It resolves the session from the signed-in user rather than taking a
+    session id, so there is no id to tamper with and no way to ask for someone
+    else's paper.
+
+    It refuses an unpublished result. A provisional total exists the moment a
+    paper is submitted, but releasing it would show a mark that moves once the
+    essays are read — and would leak the answer key while other candidates are
+    still sitting.
+
+    It serialises through StudentAnswerFeedbackOut, which has no ai_score field
+    at all, so the model's opinion cannot reach the candidate however the rows
+    are loaded. They are told the mark and the examiner's reasoning; arguing
+    with the machine is not a conversation anyone can win.
+    """
+    session = (
+        db.query(models.ExamSession)
+        .options(
+            joinedload(models.ExamSession.exam),
+            joinedload(models.ExamSession.result),
+        )
+        .filter(
+            models.ExamSession.exam_id == exam_id,
+            models.ExamSession.student_id == student.id,
+        )
+        .first()
+    )
+    if session is None:
+        raise HTTPException(status_code=404, detail="You have no sitting for this exam.")
+
+    result = session.result
+    if result is None or not result.is_published:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This result has not been published yet.",
+        )
+
+    exam_questions = (
+        db.query(models.ExamQuestion)
+        .options(
+            joinedload(models.ExamQuestion.question).joinedload(models.Question.options)
+        )
+        .filter(models.ExamQuestion.exam_id == exam_id)
+        .order_by(models.ExamQuestion.order_index.asc())
+        .all()
+    )
+    answers = {
+        answer.question_id: answer
+        for answer in db.query(models.Answer)
+        .filter(models.Answer.session_id == session.id)
+        .all()
+    }
+
+    from ..scoring import marks_for
+
+    rows = []
+    for exam_question in exam_questions:
+        question = exam_question.question
+        answer = answers.get(question.id)
+        rows.append(
+            schemas.StudentAnswerFeedbackOut(
+                question_id=question.id,
+                question_type=question.question_type,
+                prompt=question.prompt,
+                max_marks=marks_for(exam_question),
+                final_score=answer.final_score if answer else None,
+                selected_option_ids=answer.selected_option_ids if answer else None,
+                text_answer=answer.text_answer if answer else None,
+                image_answer_url=answer.image_answer_url if answer else None,
+                options=[
+                    schemas.StudentOptionOut(id=o.id, text=o.text) for o in question.options
+                ],
+                correct_option_ids=[o.id for o in question.options if o.is_correct],
+                model_answer=question.model_answer,
+                examiner_comment=answer.examiner_comment if answer else None,
+            )
+        )
+
+    return schemas.StudentResultFeedbackOut(
+        exam_id=exam_id,
+        exam_title=session.exam.title,
+        subject=session.exam.subject,
+        submitted_at=session.submitted_at,
+        total_score=result.total_score,
+        max_possible_score=result.max_possible_score,
+        objective_score=result.objective_score,
+        subjective_score=result.subjective_score,
+        negative_marks_deducted=result.negative_marks_deducted,
+        answers=rows,
+    )

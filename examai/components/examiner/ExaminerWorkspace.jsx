@@ -26,21 +26,16 @@ import {
   LogOut,
   Plus,
   Radio,
+  Loader2,
   Search,
   Send,
   Sparkles,
   Users,
+  X,
 } from "lucide-react";
 
-import {
-  EXAMINER_OVERVIEW,
-  EXAM_SUMMARIES,
-  FLAGGED_SESSIONS,
-  GRADING_QUEUE,
-  RESULTS,
-  SCORE_DISTRIBUTION,
-} from "../../lib/mockData";
-import { COLORS, REVIEW_REASON, STATUS, suspicionBand } from "../../lib/theme";
+import { api, useApiData } from "../../lib/api";
+import { COLORS, REVIEW_REASON, STATUS, scoreBandIndex, suspicionBand } from "../../lib/theme";
 import {
   Avatar,
   Badge,
@@ -53,6 +48,55 @@ import {
   StatTile,
 } from "../ui/primitives";
 import GradingDrawer from "./GradingDrawer";
+
+/**
+ * Every tab takes its rows as props. The page above decides where they come
+ * from — the API on /examiner, lib/mockData on /demo/examiner — so neither
+ * this component nor the ones below know or care which it is.
+ */
+
+function Loading({ label }) {
+  return (
+    <div className="flex items-center justify-center gap-2 rounded-lg border bg-white py-12 text-xs"
+         style={{ borderColor: COLORS.border, color: COLORS.inkMuted }}>
+      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+      {label}
+    </div>
+  );
+}
+
+function Failed({ message, onRetry }) {
+  return (
+    <div className="rounded-lg border bg-white px-4 py-10 text-center"
+         style={{ borderColor: STATUS.critical.border }}>
+      <AlertTriangle className="mx-auto h-6 w-6" style={{ color: STATUS.critical.text }} aria-hidden="true" />
+      <p className="mt-2 text-xs font-medium">{message}</p>
+      {onRetry && (
+        <Button variant="secondary" className="mt-3" onClick={onRetry}>
+          Try again
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Score distribution is derived here rather than fetched.
+ *
+ * The API returns results, not buckets, and a dedicated histogram endpoint
+ * would be a second place for the band boundaries to live — they are already
+ * in lib/theme as scoreBandIndex, and two copies would drift the first time
+ * anyone moves a grade boundary.
+ */
+function bucketResults(results) {
+  const labels = ["0-34", "35-49", "50-64", "65-79", "80+"];
+  const counts = [0, 0, 0, 0, 0];
+  for (const r of results) {
+    if (!r.max_possible_score || r.total_score === null) continue;
+    counts[scoreBandIndex((r.total_score / r.max_possible_score) * 100)] += 1;
+  }
+  return labels.map((label, i) => ({ label, count: counts[i] }));
+}
 
 const TABS = [
   { key: "overview", label: "Overview", icon: LayoutDashboard },
@@ -74,8 +118,17 @@ function formatWindow(startIso, endIso) {
 // Overview
 // ---------------------------------------------------------------------------
 
-function OverviewTab({ onOpenAnswer }) {
-  const metrics = EXAMINER_OVERVIEW;
+function OverviewTab({ metrics, flagged, results, queue, distribution, onOpenAnswer, onPublish }) {
+  const [showAllFlagged, setShowAllFlagged] = useState(false);
+  const FLAGGED_PREVIEW = 3;
+  const visibleFlagged = showAllFlagged ? flagged : flagged.slice(0, FLAGGED_PREVIEW);
+  // Derived from the loaded results on the live route. The demo passes its own
+  // so the screenshot shows a full cohort rather than the handful of rows the
+  // mock results list carries.
+  const buckets = distribution ?? bucketResults(results);
+  const marked = distribution
+    ? buckets.reduce((sum, b) => sum + b.count, 0)
+    : results.filter((r) => r.max_possible_score && r.total_score !== null).length;
 
   return (
     <div className="space-y-4">
@@ -89,8 +142,14 @@ function OverviewTab({ onOpenAnswer }) {
             caption={`${metrics.awaiting_publication} papers fully marked and ready to publish`}
           />
           <div className="mt-4">
-            <Button variant="primary" className="w-full" onClick={() => onOpenAnswer(GRADING_QUEUE[0])}>
-              <ClipboardList className="h-3.5 w-3.5" /> Start marking
+            <Button
+              variant="primary"
+              className="w-full"
+              disabled={queue.length === 0}
+              onClick={() => onOpenAnswer(queue[0])}
+            >
+              <ClipboardList className="h-3.5 w-3.5" />
+              {queue.length === 0 ? "Nothing to mark" : "Start marking"}
             </Button>
           </div>
         </Panel>
@@ -115,9 +174,9 @@ function OverviewTab({ onOpenAnswer }) {
       <div className="grid gap-4 lg:grid-cols-2">
         <Panel
           title="Score distribution"
-          subtitle="Data Structures — Mid-term · 67 marked papers"
+          subtitle={`${marked} marked paper${marked === 1 ? "" : "s"}`}
         >
-          <ScoreDistribution buckets={SCORE_DISTRIBUTION} />
+          <ScoreDistribution buckets={buckets} />
           <p className="mt-2 text-[11px]" style={{ color: COLORS.inkFaint }}>
             Bands are ordered, so darker means higher. Hover a bar for the exact count.
           </p>
@@ -126,10 +185,21 @@ function OverviewTab({ onOpenAnswer }) {
         <Panel
           title="Flagged sittings"
           subtitle="Held back from publication until reviewed"
-          action={<Button variant="ghost">View all</Button>}
+          action={
+            flagged.length > FLAGGED_PREVIEW ? (
+              <Button variant="ghost" onClick={() => setShowAllFlagged((v) => !v)}>
+                {showAllFlagged ? "Show fewer" : `View all ${flagged.length}`}
+              </Button>
+            ) : null
+          }
         >
+          {flagged.length === 0 && (
+            <p className="py-6 text-center text-xs" style={{ color: COLORS.inkFaint }}>
+              No sitting has been flagged.
+            </p>
+          )}
           <ul className="space-y-3">
-            {FLAGGED_SESSIONS.map((session) => {
+            {visibleFlagged.map((session) => {
               const band = suspicionBand(session.suspicion_score);
               return (
                 <li key={session.session_id} className="flex items-start gap-3">
@@ -173,7 +243,7 @@ function OverviewTab({ onOpenAnswer }) {
               </tr>
             </thead>
             <tbody>
-              {RESULTS.map((result) => {
+              {results.map((result) => {
                 const band = suspicionBand(result.suspicion_score);
                 const blocked = result.pending_review_count > 0;
                 return (
@@ -208,7 +278,11 @@ function OverviewTab({ onOpenAnswer }) {
                           Published
                         </span>
                       ) : (
-                        <Button variant={blocked ? "secondary" : "primary"} disabled={blocked}>
+                        <Button
+                          variant={blocked ? "secondary" : "primary"}
+                          disabled={blocked}
+                          onClick={() => onPublish(result.session_id)}
+                        >
                           <Send className="h-3 w-3" /> Publish
                         </Button>
                       )}
@@ -228,11 +302,11 @@ function OverviewTab({ onOpenAnswer }) {
 // Exams
 // ---------------------------------------------------------------------------
 
-function ExamsTab({ onCreate }) {
+function ExamsTab({ exams, onCreate }) {
   return (
     <Panel
       title="Exams"
-      subtitle={`${EXAM_SUMMARIES.length} exams`}
+      subtitle={`${exams.length} exam${exams.length === 1 ? "" : "s"}`}
       action={
         <Button variant="primary" onClick={onCreate}>
           <Plus className="h-3.5 w-3.5" /> New exam
@@ -255,7 +329,7 @@ function ExamsTab({ onCreate }) {
             </tr>
           </thead>
           <tbody>
-            {EXAM_SUMMARIES.map((exam) => (
+            {exams.map((exam) => (
               <tr key={exam.exam_id} className="border-t hover:bg-[#FAFAFA]" style={{ borderColor: COLORS.border }}>
                 <td className="px-4 py-2.5">
                   <p className="font-medium">{exam.title}</p>
@@ -320,19 +394,19 @@ function ExamsTab({ onCreate }) {
 // Queue
 // ---------------------------------------------------------------------------
 
-function QueueTab({ onOpenAnswer }) {
+function QueueTab({ queue, onOpenAnswer, onBulkAccept }) {
   const [filter, setFilter] = useState("all");
   const [selected, setSelected] = useState([]);
 
   const items = useMemo(
-    () => (filter === "all" ? GRADING_QUEUE : GRADING_QUEUE.filter((a) => a.review_reason === filter)),
-    [filter]
+    () => (filter === "all" ? queue : queue.filter((a) => a.review_reason === filter)),
+    [filter, queue]
   );
 
   // Mirrors the server's floor: bulk-accept refuses anything the model was
   // unsure about, so the button must not promise to clear those.
   const acceptable = selected.filter((id) => {
-    const answer = GRADING_QUEUE.find((a) => a.answer_id === id);
+    const answer = queue.find((a) => a.answer_id === id);
     return answer?.ai_confidence !== null && (answer?.ai_confidence ?? 0) >= 0.55;
   });
 
@@ -390,7 +464,14 @@ function QueueTab({ onOpenAnswer }) {
               )}
             </span>
           )}
-          <Button variant="secondary" disabled={acceptable.length === 0}>
+          <Button
+            variant="secondary"
+            disabled={acceptable.length === 0}
+            onClick={() => {
+              onBulkAccept(acceptable);
+              setSelected([]);
+            }}
+          >
             <Sparkles className="h-3.5 w-3.5" /> Accept {acceptable.length || ""} AI score
             {acceptable.length === 1 ? "" : "s"}
           </Button>
@@ -398,6 +479,11 @@ function QueueTab({ onOpenAnswer }) {
       </div>
 
       <Panel bodyClass="p-0">
+        {items.length === 0 && (
+          <p className="py-12 text-center text-xs" style={{ color: COLORS.inkFaint }}>
+            Nothing waiting here.
+          </p>
+        )}
         <ul>
           {items.map((answer) => {
             const reason = REVIEW_REASON[answer.review_reason] || REVIEW_REASON.subjective;
@@ -464,17 +550,117 @@ function QueueTab({ onOpenAnswer }) {
 
 // ---------------------------------------------------------------------------
 
+/**
+ * `data` present  -> render it, make no requests (the /demo routes).
+ * `data` absent   -> load from the API and refresh after every mutation.
+ *
+ * Mutations reload rather than patching local state. A mark changes the
+ * session total, the pending-review count, whether the paper can be published
+ * and the queue length, so reconciling by hand would mean re-deriving on the
+ * client exactly what recompute_totals already did on the server — and being
+ * wrong about it eventually.
+ */
 export default function ExaminerWorkspace({
   user,
   onLogout,
   onCreateExam,
   initialTab = "overview",
   initialAnswerId = null,
+  data = null,
 }) {
   const [tab, setTab] = useState(initialTab);
-  const [openAnswer, setOpenAnswer] = useState(
-    () => GRADING_QUEUE.find((a) => a.answer_id === Number(initialAnswerId)) || null
-  );
+  const [openAnswer, setOpenAnswer] = useState(null);
+  const [notice, setNotice] = useState(null);
+  // Tracks whether the ?answer= deep link has been honoured, so re-opening the
+  // drawer is not forced every time the queue reloads after a mark is saved.
+  const [deepLinkUsed, setDeepLinkUsed] = useState(!initialAnswerId);
+
+  const overview = useApiData("/dashboard/examiner", { fallback: data?.overview ?? null });
+  const exams = useApiData("/dashboard/examiner/exams", { fallback: data?.exams ?? null });
+  const queue = useApiData("/grading/queue?page_size=50", { fallback: data?.queue ?? null });
+  const results = useApiData("/grading/results?page_size=50", { fallback: data?.results ?? null });
+
+  // The paginated endpoints wrap their rows; the mock passes the rows directly.
+  const queueItems = queue.data?.items ?? queue.data ?? [];
+  const resultItems = results.data?.items ?? results.data ?? [];
+  const examItems = exams.data ?? [];
+
+  // Sittings the proctoring engine flagged, for the overview panel. Derived
+  // from results rather than fetched: the threshold is the one already in
+  // lib/theme, and a separate endpoint would be a second definition of
+  // "flagged" to keep in step with the server's.
+  const flagged = resultItems
+    .filter((r) => (r.suspicion_score ?? 0) >= 40)
+    .sort((a, b) => b.suspicion_score - a.suspicion_score)
+    .map((r) => ({
+      session_id: r.session_id,
+      student_name: r.student_name,
+      exam_title: r.exam_title,
+      suspicion_score: r.suspicion_score,
+      auto_submitted: r.auto_submitted,
+      breakdown: r.breakdown ?? {},
+    }));
+
+  const flaggedRows = data?.flagged ?? flagged;
+
+  const refreshAfterMarking = () => {
+    queue.reload();
+    results.reload();
+    overview.reload();
+  };
+
+  const saveMark = async ({ answer_id, final_score, examiner_comment }) => {
+    try {
+      await api.put(`/grading/answers/${answer_id}`, { final_score, examiner_comment });
+      setOpenAnswer(null);
+      refreshAfterMarking();
+    } catch (error) {
+      setNotice({ tone: STATUS.critical, text: error.message });
+    }
+  };
+
+  const bulkAccept = async (answerIds) => {
+    try {
+      const out = await api.post("/grading/bulk-accept", {
+        answer_ids: answerIds,
+        min_confidence: 0.55,
+      });
+      const skipped = out.skipped_low_confidence?.length ?? 0;
+      setNotice({
+        tone: skipped ? STATUS.warning : STATUS.good,
+        text:
+          `Accepted ${out.accepted} suggestion${out.accepted === 1 ? "" : "s"}.` +
+          (skipped ? ` ${skipped} still need opening — the model was unsure about them.` : ""),
+      });
+      refreshAfterMarking();
+    } catch (error) {
+      setNotice({ tone: STATUS.critical, text: error.message });
+    }
+  };
+
+  const publish = async (sessionId) => {
+    try {
+      await api.post(`/grading/results/${sessionId}/publish`);
+      setNotice({ tone: STATUS.good, text: "Result published to the student." });
+      refreshAfterMarking();
+    } catch (error) {
+      // The 409 here is the "still awaiting review" guard, and its message is
+      // written to be read by an examiner, so it is shown verbatim.
+      setNotice({ tone: STATUS.critical, text: error.message });
+    }
+  };
+
+  if (!deepLinkUsed && queueItems.length > 0) {
+    // Derived during render rather than in an effect: the drawer then opens in
+    // the same commit the queue arrives in, instead of flashing the list first.
+    const target = queueItems.find((a) => a.answer_id === Number(initialAnswerId));
+    if (target) setOpenAnswer(target);
+    setDeepLinkUsed(true);
+  }
+
+  const pendingCount = overview.data?.pending_reviews ?? queueItems.length;
+  const loading = overview.loading || queue.loading || results.loading || exams.loading;
+  const failure = overview.error || queue.error || results.error || exams.error;
 
   return (
     <div className="min-h-screen" style={{ backgroundColor: COLORS.canvas, color: COLORS.ink }}>
@@ -508,12 +694,12 @@ export default function ExaminerWorkspace({
               >
                 <Icon className="h-3.5 w-3.5" aria-hidden="true" />
                 {label}
-                {key === "queue" && (
+                {key === "queue" && pendingCount > 0 && (
                   <span
                     className="ml-0.5 rounded-full px-1.5 text-[10px] tabular-nums"
                     style={{ backgroundColor: STATUS.warning.bg, color: STATUS.warning.text }}
                   >
-                    {EXAMINER_OVERVIEW.pending_reviews}
+                    {pendingCount}
                   </span>
                 )}
               </button>
@@ -532,19 +718,52 @@ export default function ExaminerWorkspace({
             )}
           </div>
         </div>
+
+        {notice && (
+          <div
+            className="flex items-center gap-2 border-t px-4 py-2 text-xs"
+            style={{ borderColor: notice.tone.border, backgroundColor: notice.tone.bg, color: notice.tone.text }}
+            role="status"
+          >
+            <span className="flex-1">{notice.text}</span>
+            <button onClick={() => setNotice(null)} className="rounded p-0.5" aria-label="Dismiss">
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
       </header>
 
       <main className="mx-auto max-w-[1280px] px-4 py-5 sm:px-6">
-        {tab === "overview" && <OverviewTab onOpenAnswer={setOpenAnswer} />}
-        {tab === "exams" && <ExamsTab onCreate={onCreateExam} />}
-        {tab === "queue" && <QueueTab onOpenAnswer={setOpenAnswer} />}
+        {failure ? (
+          <Failed message={failure} onRetry={refreshAfterMarking} />
+        ) : loading ? (
+          <Loading label="Loading your dashboard…" />
+        ) : (
+          <>
+            {tab === "overview" && (
+              <OverviewTab
+                metrics={overview.data}
+                distribution={data?.distribution ?? null}
+                flagged={flaggedRows}
+                results={resultItems}
+                queue={queueItems}
+                onOpenAnswer={setOpenAnswer}
+                onPublish={publish}
+              />
+            )}
+            {tab === "exams" && <ExamsTab exams={examItems} onCreate={onCreateExam} />}
+            {tab === "queue" && (
+              <QueueTab queue={queueItems} onOpenAnswer={setOpenAnswer} onBulkAccept={bulkAccept} />
+            )}
+          </>
+        )}
       </main>
 
       <GradingDrawer
         key={openAnswer?.answer_id ?? "closed"}
         answer={openAnswer}
         onClose={() => setOpenAnswer(null)}
-        onSubmit={() => setOpenAnswer(null)}
+        onSubmit={saveMark}
       />
     </div>
   );

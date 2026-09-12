@@ -74,8 +74,20 @@ class QuestionCreate(BaseModel):
     max_marks: Optional[float] = None
     negative_marks: float = 0.0
     model_answer: Optional[str] = None
+    # Enforced on save for short/long answers. Null means no limit.
+    word_limit: Optional[int] = Field(default=None, gt=0)
+    # The concepts the LLM grader reports against, which is what turns an
+    # opaque suggested score into a breakdown an examiner can argue with.
+    key_concepts: Optional[List[str]] = None
     image_url: Optional[str] = None
     options: Optional[List[OptionIn]] = None
+
+    @model_validator(mode="after")
+    def validate_text_only_fields(self):
+        text_types = (QuestionType.short_answer, QuestionType.long_answer)
+        if self.word_limit is not None and self.question_type not in text_types:
+            raise ValueError("word_limit only applies to short_answer and long_answer questions.")
+        return self
 
     @model_validator(mode="after")
     def validate_marks(self):
@@ -116,6 +128,8 @@ class QuestionUpdate(BaseModel):
     max_marks: Optional[float] = None
     negative_marks: Optional[float] = None
     model_answer: Optional[str] = None
+    word_limit: Optional[int] = Field(default=None, gt=0)
+    key_concepts: Optional[List[str]] = None
     image_url: Optional[str] = None
     options: Optional[List[OptionIn]] = None
     # question_type is intentionally not editable after creation — changing it
@@ -132,6 +146,8 @@ class QuestionOut(BaseModel):
     max_marks: float
     negative_marks: float
     model_answer: Optional[str]
+    word_limit: Optional[int] = None
+    key_concepts: Optional[List[str]] = None
     image_url: Optional[str]
     created_by: Optional[int]
     created_at: datetime
@@ -279,10 +295,14 @@ class ExamCreate(BaseModel):
     standard_paper: bool = False
 
     negative_marking_enabled: bool = False
+    multi_select_scoring: MultiSelectScoring = MultiSelectScoring.all_or_nothing
 
     webcam_monitoring_enabled: bool = True
     gaze_sensitivity: float = Field(default=0.5, ge=0.0, le=1.0)
     max_tab_switch_warnings: int = Field(default=3, ge=0)
+    # Suspicion at or above which a submitted paper is held back from
+    # auto-publication for an examiner to read the proctoring log first.
+    review_suspicion_threshold: int = Field(default=40, ge=0, le=100)
 
     @model_validator(mode="after")
     def validate_config(self):
@@ -308,10 +328,12 @@ class ExamUpdate(BaseModel):
     standard_paper: Optional[bool] = None
 
     negative_marking_enabled: Optional[bool] = None
+    multi_select_scoring: Optional[MultiSelectScoring] = None
 
     webcam_monitoring_enabled: Optional[bool] = None
     gaze_sensitivity: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     max_tab_switch_warnings: Optional[int] = Field(default=None, ge=0)
+    review_suspicion_threshold: Optional[int] = Field(default=None, ge=0, le=100)
     # is_published is intentionally not editable here — use the publish endpoints,
     # which check that the exam is actually ready to be sat.
 
@@ -327,9 +349,11 @@ class ExamOut(BaseModel):
     randomize_questions: bool
     standard_paper: bool
     negative_marking_enabled: bool
+    multi_select_scoring: MultiSelectScoring
     webcam_monitoring_enabled: bool
     gaze_sensitivity: float
     max_tab_switch_warnings: int
+    review_suspicion_threshold: int
     is_published: bool
     created_by: Optional[int]
     created_at: datetime
@@ -847,3 +871,51 @@ class StudentExamCardOut(BaseModel):
     total_score: Optional[float] = None
     max_possible_score: Optional[float] = None
     score_percent: Optional[float] = None
+
+
+# ---------------------------------------------------------------------------
+# A student's own feedback on a published result
+# ---------------------------------------------------------------------------
+
+class StudentAnswerFeedbackOut(BaseModel):
+    """
+    One marked answer as the candidate may see it.
+
+    ai_score and ai_feedback are absent by construction, not filtered out
+    afterwards. A candidate is told what they scored and what the examiner
+    said; being shown the model's opinion separately would invite arguing with
+    the machine rather than the person who owns the mark. The examiner's
+    comment is the channel that carries reasoning back.
+
+    correct_option_ids appears only once a result is published — by then the
+    paper is over, so releasing the key costs nothing and is what makes the
+    feedback useful.
+    """
+
+    question_id: int
+    question_type: QuestionType
+    prompt: str
+    max_marks: float
+    final_score: Optional[float]
+
+    selected_option_ids: Optional[List[int]] = None
+    text_answer: Optional[str] = None
+    image_answer_url: Optional[str] = None
+
+    options: List[StudentOptionOut] = []
+    correct_option_ids: List[int] = []
+    model_answer: Optional[str] = None
+    examiner_comment: Optional[str] = None
+
+
+class StudentResultFeedbackOut(BaseModel):
+    exam_id: int
+    exam_title: str
+    subject: str
+    submitted_at: Optional[datetime]
+    total_score: Optional[float]
+    max_possible_score: Optional[float]
+    objective_score: Optional[float]
+    subjective_score: Optional[float]
+    negative_marks_deducted: float
+    answers: List[StudentAnswerFeedbackOut] = []

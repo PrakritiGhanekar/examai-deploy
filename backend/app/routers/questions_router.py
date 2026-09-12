@@ -43,6 +43,8 @@ def create_question(
         max_marks=payload.max_marks,
         negative_marks=payload.negative_marks,
         model_answer=payload.model_answer,
+        word_limit=payload.word_limit,
+        key_concepts=payload.key_concepts,
         image_url=payload.image_url,
         created_by=current_user.id,
     )

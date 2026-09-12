@@ -28,7 +28,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 const BEAT_INTERVAL_MS = 10_000;
-const VISION_CDN = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22";
+const VISION_CDN = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.0.1";
+const VISION_BUNDLE = `${VISION_CDN}/vision_bundle.mjs`;
 const FACE_LANDMARKER_MODEL =
   "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
 
@@ -209,7 +210,7 @@ export function useProctorSession({ examId, enabled = true, demo = false }) {
       }
 
       try {
-        const vision = await import(/* webpackIgnore: true */ `${VISION_CDN}`);
+        const vision = await import(/* webpackIgnore: true */ VISION_BUNDLE);
         const fileset = await vision.FilesetResolver.forVisionTasks(`${VISION_CDN}/wasm`);
         const landmarker = await vision.FaceLandmarker.createFromOptions(fileset, {
           baseOptions: { modelAssetPath: FACE_LANDMARKER_MODEL, delegate: "GPU" },

@@ -311,3 +311,55 @@ def test_model_answer_is_updatable(client, admin_headers):
     assert res.status_code == 200, res.text
     assert res.json()["model_answer"] == "F = ma"
     assert res.json()["negative_marks"] == 0.5
+
+
+# ---------------------------------------------------------------------------
+# Fields the exam builder sets (added with the Milestone 2 marking engine)
+# ---------------------------------------------------------------------------
+
+def test_word_limit_and_key_concepts_round_trip(client, admin_headers):
+    """
+    These are the two fields the grading pipeline reads — the limit is enforced
+    on save, and the concepts are what the LLM reports its breakdown against.
+    A create path that silently dropped them would leave every question
+    ungraded against a rubric nobody could see was missing.
+    """
+    res = client.post(
+        "/questions",
+        json={
+            "subject": "Computer Science",
+            "question_type": "short_answer",
+            "difficulty": "medium",
+            "prompt": "Define a binary search tree.",
+            "max_marks": 4,
+            "model_answer": "Left descendants smaller, right descendants larger.",
+            "word_limit": 60,
+            "key_concepts": ["left subtree smaller", "right subtree larger"],
+        },
+        headers=admin_headers,
+    )
+    assert res.status_code == 201, res.text
+    body = res.json()
+    assert body["word_limit"] == 60
+    assert body["key_concepts"] == ["left subtree smaller", "right subtree larger"]
+
+    fetched = client.get(f"/questions/{body['id']}", headers=admin_headers).json()
+    assert fetched["word_limit"] == 60
+
+
+def test_word_limit_is_refused_on_a_question_that_takes_no_prose(client, admin_headers):
+    res = client.post(
+        "/questions",
+        json={
+            "subject": "Computer Science",
+            "question_type": "mcq",
+            "difficulty": "easy",
+            "prompt": "Pick one.",
+            "max_marks": 2,
+            "word_limit": 50,
+            "options": [{"text": "a", "is_correct": True}, {"text": "b", "is_correct": False}],
+        },
+        headers=admin_headers,
+    )
+    assert res.status_code == 422
+    assert "word_limit only applies" in res.text
