@@ -125,9 +125,11 @@ def create_exam(
         randomize_questions=payload.randomize_questions,
         standard_paper=payload.standard_paper,
         negative_marking_enabled=payload.negative_marking_enabled,
+        multi_select_scoring=payload.multi_select_scoring,
         webcam_monitoring_enabled=payload.webcam_monitoring_enabled,
         gaze_sensitivity=payload.gaze_sensitivity,
         max_tab_switch_warnings=payload.max_tab_switch_warnings,
+        review_suspicion_threshold=payload.review_suspicion_threshold,
         created_by=current_user.id,
     )
     db.add(exam)

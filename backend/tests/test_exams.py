@@ -550,3 +550,36 @@ def test_cannot_unpublish_exam_once_sat(client, admin_headers, seed_users, db_se
 
     res = client.post(f"/exams/{exam['id']}/unpublish", headers=admin_headers)
     assert res.status_code == 409, res.text
+
+
+def test_scoring_configuration_round_trips(client, admin_headers):
+    """
+    multi_select_scoring decides whether a partially correct answer earns
+    anything, and review_suspicion_threshold decides which papers are held
+    back from publication. Both are set by the exam builder, so a create path
+    that dropped them would silently mark every paper under the defaults.
+    """
+    res = client.post(
+        "/exams",
+        json={
+            "title": "Partial credit paper",
+            "subject": "Computer Science",
+            "duration_minutes": 45,
+            "negative_marking_enabled": True,
+            "multi_select_scoring": "partial_credit",
+            "review_suspicion_threshold": 25,
+        },
+        headers=admin_headers,
+    )
+    assert res.status_code == 201, res.text
+    body = res.json()
+    assert body["multi_select_scoring"] == "partial_credit"
+    assert body["review_suspicion_threshold"] == 25
+
+    updated = client.put(
+        f"/exams/{body['id']}",
+        json={"multi_select_scoring": "all_or_nothing"},
+        headers=admin_headers,
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["multi_select_scoring"] == "all_or_nothing"
