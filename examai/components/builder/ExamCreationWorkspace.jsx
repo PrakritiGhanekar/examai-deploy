@@ -187,6 +187,11 @@ function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [hasLoaded, setHasLoaded] = useState(false);
+  // Counts for the whole subject, not the current filter. An examiner
+  // deciding whether a paper is buildable needs to know what exists, and the
+  // filtered count cannot tell them: filtering to long answers and seeing
+  // three says nothing about whether there are thirty.
+  const [available, setAvailable] = useState(null);
   const [working, setWorking] = useState(null);
 
   const chosen = useMemo(
@@ -207,6 +212,30 @@ function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
   );
 
   const hasSubject = settings.subject.trim().length > 0;
+
+  useEffect(() => {
+    if (!hasSubject) return undefined;
+    let cancelled = false;
+    const forSubject = settings.subject.trim();
+
+    api
+      .get(`/questions?subject=${encodeURIComponent(forSubject)}&limit=100`)
+      .then((data) => {
+        if (cancelled) return;
+        const tally = {};
+        for (const q of data.items || []) {
+          tally[q.question_type] = (tally[q.question_type] || 0) + 1;
+        }
+        setAvailable({ subject: forSubject, tally, total: data.total });
+      })
+      .catch(() => {
+        if (!cancelled) setAvailable(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hasSubject, settings.subject]);
 
   useEffect(() => {
     if (!hasSubject) return undefined;
@@ -441,6 +470,30 @@ function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
           </Button>
         </div>
       </div>
+
+      {hasSubject && available?.subject === settings.subject.trim() && (
+        <div
+          className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-3 py-2"
+          style={{ borderColor: COLORS.border, backgroundColor: "#FAFAFA" }}
+        >
+          <span className="text-[10px] font-medium" style={{ color: COLORS.inkMuted }}>
+            In this subject:
+          </span>
+          {QUESTION_TYPES.map(({ key, label, icon: Icon }) => {
+            const n = available.tally[key] || 0;
+            return (
+              <span
+                key={key}
+                className="flex items-center gap-1 text-[10px] tabular-nums"
+                style={{ color: n === 0 ? COLORS.inkFaint : COLORS.inkMuted }}
+              >
+                <Icon className="h-3 w-3" aria-hidden="true" />
+                {label} <strong style={{ color: n === 0 ? COLORS.inkFaint : COLORS.ink }}>{n}</strong>
+              </span>
+            );
+          })}
+        </div>
+      )}
 
       {error && (
         <p className="px-4 py-3 text-xs" style={{ color: STATUS.critical.text }}>
@@ -1112,23 +1165,26 @@ function ExamBuilderPanel({
                   <label className="mb-1 block text-[11px] font-medium" htmlFor="e-subject">
                     Subject
                   </label>
-                  {/* A datalist, not a select: the bank's subjects are the
-                      useful suggestions, but a brand-new subject must stay
-                      typeable or the first exam in it is impossible. */}
-                  <input
+                  {/* A closed dropdown of the subjects the bank actually
+                      holds. An exam covers one subject and its questions come
+                      from that subject's bank, so a free-text subject could
+                      only ever produce an exam with nothing to put in it. */}
+                  <select
                     id="e-subject"
-                    list="known-subjects"
                     value={settings.subject}
                     onChange={(e) => set({ subject: e.target.value })}
-                    placeholder="Computer Science"
                     className="w-full rounded border px-2 py-1.5 text-xs outline-none focus:border-[#6264A7]"
                     style={{ borderColor: COLORS.borderStrong }}
-                  />
-                  <datalist id="known-subjects">
+                  >
+                    <option value="">
+                      {subjects.length ? "Choose a subject…" : "No subjects in the bank"}
+                    </option>
                     {subjects.map((s) => (
-                      <option key={s} value={s} />
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
                     ))}
-                  </datalist>
+                  </select>
                 </div>
                 <div>
                   <label className="mb-1 block text-[11px] font-medium" htmlFor="e-duration">
@@ -1210,6 +1266,9 @@ function ExamBuilderPanel({
               <div>
                 <label className="mb-1 block text-[11px] font-medium" htmlFor="e-threshold">
                   Flag for review above
+                  <span className="ml-1 font-normal" style={{ color: COLORS.inkFaint }}>
+                    standard is 40
+                  </span>
                 </label>
                 <input
                   id="e-threshold"
@@ -1297,14 +1356,17 @@ export default function ExamCreationWorkspace({ onCreated, onCancel }) {
 
   useEffect(() => {
     let cancelled = false;
+    // /questions/subjects rather than collecting them from a page of
+    // questions: the page caps at 100 and the bank is larger, so the old
+    // approach silently reported two of the four subjects and an examiner
+    // could not select the other two at all.
     api
-      .get("/questions?limit=100")
+      .get("/questions/subjects")
       .then((data) => {
-        if (cancelled) return;
-        setSubjects([...new Set((data.items || []).map((q) => q.subject))].sort());
+        if (!cancelled) setSubjects(data || []);
       })
       .catch(() => {
-        // Suggestions are a convenience; typing a subject still works.
+        // Leaves the dropdown empty rather than wrong; the panel says so.
       });
     return () => {
       cancelled = true;

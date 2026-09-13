@@ -90,7 +90,7 @@ export const api = {
  * `fallback` short-circuits the fetch entirely, which is what makes the demo
  * routes work offline. `reload` re-runs it, for after a mutation.
  */
-export function useApiData(path, { fallback = null, enabled = true } = {}) {
+export function useApiData(path, { fallback = null, enabled = true, pollMs = 0 } = {}) {
   const isDemo = fallback !== null;
   const [state, setState] = useState(() =>
     isDemo
@@ -127,6 +127,50 @@ export function useApiData(path, { fallback = null, enabled = true } = {}) {
       cancelled = true;
     };
   }, [path, isDemo, enabled]);
+
+  /**
+   * Background polling, off unless a caller asks for it.
+   *
+   * Two things it deliberately does NOT do. It never sets loading, so a
+   * refresh cannot flash a spinner over a page someone is reading. And it
+   * keeps the last good data when a poll fails, because a momentary network
+   * blip should not blank a dashboard that was fine a second ago — the next
+   * poll will either recover or the user will act on stale data that is only
+   * seconds old.
+   *
+   * It also pauses while the tab is hidden and refetches on the way back, so
+   * a laptop left open overnight is not making a request a minute all night,
+   * and someone returning to the tab sees current data rather than yesterday's.
+   */
+  useEffect(() => {
+    if (isDemo || !enabled || !pollMs) return undefined;
+    let cancelled = false;
+
+    const refresh = () => {
+      if (cancelled || document.hidden) return;
+      api
+        .get(path)
+        .then((data) => {
+          if (!cancelled) setState({ data, loading: false, error: null });
+        })
+        .catch(() => {
+          // Keep what is on screen; the next poll decides.
+        });
+    };
+
+    const onVisible = () => {
+      if (!document.hidden) refresh();
+    };
+
+    const timer = setInterval(refresh, pollMs);
+    document.addEventListener("visibilitychange", onVisible);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [path, isDemo, enabled, pollMs]);
 
   return { ...state, reload: load };
 }

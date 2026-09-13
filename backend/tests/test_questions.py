@@ -363,3 +363,80 @@ def test_word_limit_is_refused_on_a_question_that_takes_no_prose(client, admin_h
     )
     assert res.status_code == 422
     assert "word_limit only applies" in res.text
+
+
+# ---------------------------------------------------------------------------
+# The subject list the exam builder's dropdown is built from
+# ---------------------------------------------------------------------------
+
+def test_subjects_lists_every_subject_not_just_the_first_page(client, admin_headers):
+    """
+    The reason this endpoint exists. Collecting subjects from a page of
+    questions silently drops any subject whose questions all fall beyond the
+    page cap — with a real bank that meant an examiner could not select two of
+    the four subjects at all.
+    """
+    # More questions in the first subject than a page holds, so a naive
+    # client-side collection over page one would never reach the second.
+    for i in range(101):
+        res = client.post(
+            "/questions",
+            json={
+                "subject": "Aardvark Studies",
+                "question_type": "short_answer",
+                "difficulty": "easy",
+                "prompt": f"Filler question {i}",
+                "max_marks": 1,
+            },
+            headers=admin_headers,
+        )
+        assert res.status_code == 201, res.text
+
+    client.post(
+        "/questions",
+        json={
+            "subject": "Zoology",
+            "question_type": "short_answer",
+            "difficulty": "easy",
+            "prompt": "The one question in the second subject.",
+            "max_marks": 1,
+        },
+        headers=admin_headers,
+    )
+
+    # A page cannot hold the whole bank, so anything derived from one page is
+    # derived from a sample. Which subject falls off depends on the ordering,
+    # so the test asserts the property rather than a particular casualty.
+    page = client.get("/questions?limit=100", headers=admin_headers).json()
+    assert page["total"] > len(page["items"])
+
+    subjects = client.get("/questions/subjects", headers=admin_headers).json()
+    assert "Aardvark Studies" in subjects
+    assert "Zoology" in subjects
+
+
+def test_subjects_are_distinct_and_sorted(client, admin_headers):
+    for subject in ("Physics", "Astronomy", "Physics"):
+        client.post(
+            "/questions",
+            json={
+                "subject": subject,
+                "question_type": "short_answer",
+                "difficulty": "easy",
+                "prompt": f"A question about {subject}.",
+                "max_marks": 1,
+            },
+            headers=admin_headers,
+        )
+
+    subjects = client.get("/questions/subjects", headers=admin_headers).json()
+
+    assert subjects == sorted(subjects)
+    assert subjects.count("Physics") == 1
+
+
+def test_subjects_route_is_not_shadowed_by_the_id_route(client, admin_headers):
+    """"subjects" must not be parsed as a question id."""
+    res = client.get("/questions/subjects", headers=admin_headers)
+    assert res.status_code == 200
+    assert isinstance(res.json(), list)

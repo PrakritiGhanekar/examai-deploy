@@ -171,7 +171,14 @@ export default function StudentHome({ user, onLogout, onEnterExam, cards = null 
   // "time remaining" is a snapshot taken when the page loaded. Without a
   // refresh a student whose fetch blipped, or who is waiting for an examiner
   // to open an exam, has to reload the whole browser page.
-  const { data, loading, error, reload } = useApiData("/dashboard/student", { fallback: cards });
+  // Polled, so an exam an examiner publishes appears here within seconds
+  // rather than when the student happens to reload. This is the screen a
+  // candidate sits watching for a paper to open, so it has to be the one
+  // screen that does not need a refresh to be right.
+  const { data, loading, error, reload } = useApiData("/dashboard/student", {
+    fallback: cards,
+    pollMs: 15000,
+  });
   const rows = data ?? [];
 
   const live = rows.filter((c) => c.state === "in_progress" || c.state === "available");

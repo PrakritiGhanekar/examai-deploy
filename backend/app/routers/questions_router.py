@@ -132,6 +132,30 @@ def get_questions(
     return schemas.PaginatedQuestions(total=total, limit=limit, offset=offset, items=items)
 
 
+@router.get("/subjects", response_model=List[str])
+def get_subjects(db: Session = Depends(get_db)):
+    """
+    Every distinct subject the bank holds, sorted.
+
+    This exists because the alternative — listing questions and collecting
+    their subjects client-side — is wrong as soon as the bank outgrows one
+    page. With 240 questions and a page cap of 100, that approach silently
+    reported two of the four subjects, so an examiner could not pick the
+    other two at all. A DISTINCT over one indexed column answers it in full,
+    whatever the bank grows to.
+
+    Declared above /{question_id} on purpose: routes match in declaration
+    order, and "subjects" would otherwise be parsed as a question id.
+    """
+    rows = (
+        db.query(models.Question.subject)
+        .distinct()
+        .order_by(models.Question.subject.asc())
+        .all()
+    )
+    return [subject for (subject,) in rows]
+
+
 @router.get("/{question_id}", response_model=schemas.QuestionOut)
 def get_question(
     question_id: int,
