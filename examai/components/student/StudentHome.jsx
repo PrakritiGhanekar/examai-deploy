@@ -24,6 +24,7 @@ import {
   Clock,
   Loader2,
   LogOut,
+  RefreshCw,
   MonitorCheck,
   ShieldCheck,
   Wifi,
@@ -166,7 +167,11 @@ function ExamCard({ card, onEnter, onViewFeedback }) {
  */
 export default function StudentHome({ user, onLogout, onEnterExam, cards = null }) {
   const [feedbackExamId, setFeedbackExamId] = useState(null);
-  const { data, loading, error } = useApiData("/dashboard/student", { fallback: cards });
+  // `reload` matters here: the card grid is hidden on error, and an exam's
+  // "time remaining" is a snapshot taken when the page loaded. Without a
+  // refresh a student whose fetch blipped, or who is waiting for an examiner
+  // to open an exam, has to reload the whole browser page.
+  const { data, loading, error, reload } = useApiData("/dashboard/student", { fallback: cards });
   const rows = data ?? [];
 
   const live = rows.filter((c) => c.state === "in_progress" || c.state === "available");
@@ -224,10 +229,13 @@ export default function StudentHome({ user, onLogout, onEnterExam, cards = null 
 
         {error && (
           <div
-            className="rounded-lg border px-4 py-3 text-xs"
+            className="flex items-center gap-3 rounded-lg border px-4 py-3 text-xs"
             style={{ borderColor: STATUS.critical.border, backgroundColor: STATUS.critical.bg, color: STATUS.critical.text }}
           >
-            {error}
+            <span className="flex-1">{error}</span>
+            <Button variant="secondary" onClick={reload}>
+              <RefreshCw className="h-3.5 w-3.5" /> Try again
+            </Button>
           </div>
         )}
 
@@ -258,7 +266,15 @@ export default function StudentHome({ user, onLogout, onEnterExam, cards = null 
             />
           </Panel>
 
-          <Panel title="System check" subtitle="Run before you start a proctored exam">
+          <Panel
+            title="System check"
+            subtitle="Run before you start a proctored exam"
+            action={
+              <Button variant="secondary" onClick={reload} disabled={loading}>
+                <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
+              </Button>
+            }
+          >
             <ul className="grid gap-2 sm:grid-cols-3">
               {SYSTEM_CHECKS.map(({ label, ok, icon: Icon }) => (
                 <li

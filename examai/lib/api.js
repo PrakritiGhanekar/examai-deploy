@@ -48,20 +48,33 @@ async function request(path, { method = "GET", body } = {}) {
     payload = { detail: text };
   }
 
-  if (!res.ok) {
-    // FastAPI puts the human-readable reason in `detail`, and those messages
-    // are written to be shown as-is — "1 answer(s) still awaiting examiner
-    // review" is more use to an examiner than "Conflict".
-    const detail =
-      typeof payload?.detail === "string"
-        ? payload.detail
-        : Array.isArray(payload?.detail)
-          ? payload.detail[0]?.msg || "That request was rejected."
-          : `Request failed (${res.status}).`;
-    throw new ApiError(detail, res.status);
-  }
+  if (!res.ok) throw new ApiError(errorDetail(payload, `Request failed (${res.status}).`), res.status);
 
   return payload;
+}
+
+/**
+ * Turn a FastAPI error body into something a person can read.
+ *
+ * `detail` is a plain string for the errors this app raises deliberately, and
+ * those are written to be shown as-is — "1 answer(s) still awaiting examiner
+ * review" is more use than "Conflict". But a validation failure returns
+ * `detail` as an ARRAY of objects, and handing that to React as a child
+ * either renders blank or throws. Mid-exam that would take the whole attempt
+ * screen down over a malformed request, so every error path flattens through
+ * here rather than trusting the shape.
+ */
+export function errorDetail(payload, fallback = "That request was rejected.") {
+  const detail = payload?.detail;
+  if (typeof detail === "string" && detail.trim()) return detail;
+  if (Array.isArray(detail)) {
+    const messages = detail
+      .map((d) => (typeof d === "string" ? d : d?.msg))
+      .filter(Boolean);
+    if (messages.length) return messages.join(" ");
+  }
+  if (detail && typeof detail === "object" && typeof detail.msg === "string") return detail.msg;
+  return fallback;
 }
 
 export const api = {
