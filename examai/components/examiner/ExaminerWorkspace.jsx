@@ -24,9 +24,10 @@ import {
   GraduationCap,
   LayoutDashboard,
   LogOut,
+  Loader2,
   Plus,
   Radio,
-  Loader2,
+  Rocket,
   Search,
   Send,
   Sparkles,
@@ -101,6 +102,7 @@ function bucketResults(results) {
 const TABS = [
   { key: "overview", label: "Overview", icon: LayoutDashboard },
   { key: "exams", label: "Exams", icon: BookOpen },
+  { key: "publish", label: "Publish", icon: Rocket },
   { key: "queue", label: "Grading queue", icon: ClipboardList },
 ];
 
@@ -391,6 +393,165 @@ function ExamsTab({ exams, onCreate }) {
 }
 
 // ---------------------------------------------------------------------------
+// Publish
+// ---------------------------------------------------------------------------
+
+/**
+ * Drafts, and whether each is ready to go out.
+ *
+ * Readiness comes from the server — `is_ready_to_publish` and
+ * `blocking_reason` are decided by the same checks the publish endpoint runs.
+ * Re-deriving "has it got twenty questions yet" here would mean a second copy
+ * of the minimum, a second opinion on how a randomised paper is measured, and
+ * a button that eventually promises what the endpoint refuses.
+ *
+ * A blocked exam shows how far off it is rather than only that it is blocked:
+ * "17 of 20" and "attach 3 more" is something an examiner can act on.
+ */
+function PublishTab({ exams, onPublish, onUnpublish, busyExamId }) {
+  const drafts = exams.filter((e) => !e.is_published);
+  const live = exams.filter((e) => e.is_published);
+
+  const readyCount = drafts.filter((e) => e.is_ready_to_publish).length;
+
+  return (
+    <div className="space-y-4">
+      <Panel
+        title="Drafts"
+        subtitle={
+          drafts.length === 0
+            ? "Nothing waiting to be published"
+            : `${readyCount} of ${drafts.length} ready to publish`
+        }
+        bodyClass="p-0"
+      >
+        {drafts.length === 0 ? (
+          <p className="py-12 text-center text-xs" style={{ color: COLORS.inkFaint }}>
+            Every exam you have written is already published.
+          </p>
+        ) : (
+          <ul>
+            {drafts.map((exam) => {
+              const count = exam.publishable_question_count ?? 0;
+              const minimum = exam.minimum_questions ?? 20;
+              const ready = exam.is_ready_to_publish;
+              const shortfall = Math.max(0, minimum - count);
+
+              return (
+                <li
+                  key={exam.exam_id}
+                  className="border-b px-4 py-3.5 last:border-b-0"
+                  style={{ borderColor: COLORS.border }}
+                >
+                  <div className="flex items-start justify-between gap-4">
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-medium">{exam.title}</p>
+                      <p className="text-[11px]" style={{ color: COLORS.inkMuted }}>
+                        {exam.subject} · {exam.duration_minutes} min ·{" "}
+                        {formatWindow(exam.scheduled_start, exam.scheduled_end)}
+                      </p>
+
+                      <div className="mt-2 max-w-sm">
+                        <Meter
+                          value={Math.min(count, minimum)}
+                          max={minimum}
+                          tone={ready ? STATUS.good : STATUS.warning}
+                          label={`${count} of ${minimum} questions`}
+                          showValue={false}
+                          height={5}
+                        />
+                      </div>
+
+                      {!ready && exam.blocking_reason && (
+                        <p
+                          className="mt-2 flex items-start gap-1.5 text-[11px]"
+                          style={{ color: STATUS.warning.text }}
+                        >
+                          <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
+                          <span>{exam.blocking_reason}</span>
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex shrink-0 flex-col items-end gap-2">
+                      {ready ? (
+                        <Badge tone={{ ...STATUS.good, key: "good" }}>Ready</Badge>
+                      ) : (
+                        <Badge tone={{ ...STATUS.warning, key: "warning" }}>
+                          {shortfall > 0 ? `${shortfall} short` : "Not ready"}
+                        </Badge>
+                      )}
+                      <Button
+                        variant={ready ? "primary" : "secondary"}
+                        disabled={!ready || busyExamId === exam.exam_id}
+                        onClick={() => onPublish(exam.exam_id)}
+                        title={ready ? undefined : exam.blocking_reason || undefined}
+                      >
+                        {busyExamId === exam.exam_id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Rocket className="h-3.5 w-3.5" />
+                        )}
+                        Publish
+                      </Button>
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </Panel>
+
+      <Panel
+        title="Published"
+        subtitle={`${live.length} exam${live.length === 1 ? "" : "s"} visible to students`}
+        bodyClass="p-0"
+      >
+        {live.length === 0 ? (
+          <p className="py-10 text-center text-xs" style={{ color: COLORS.inkFaint }}>
+            Nothing is published yet.
+          </p>
+        ) : (
+          <ul>
+            {live.map((exam) => (
+              <li
+                key={exam.exam_id}
+                className="flex items-center justify-between gap-4 border-b px-4 py-3 last:border-b-0"
+                style={{ borderColor: COLORS.border }}
+              >
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium">{exam.title}</p>
+                  <p className="text-[11px]" style={{ color: COLORS.inkMuted }}>
+                    {exam.publishable_question_count} questions ·{" "}
+                    {exam.sessions_total > 0
+                      ? `${exam.sessions_total} sitting${exam.sessions_total === 1 ? "" : "s"}`
+                      : "not yet sat"}
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <Badge tone={{ ...STATUS.good, key: "good" }}>Live</Badge>
+                  {/* Withdrawing is refused once anyone has started sitting —
+                      the server enforces that, so the button simply reports
+                      what it says rather than guessing here. */}
+                  <Button
+                    variant="secondary"
+                    disabled={busyExamId === exam.exam_id}
+                    onClick={() => onUnpublish(exam.exam_id)}
+                  >
+                    Withdraw
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Panel>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Queue
 // ---------------------------------------------------------------------------
 
@@ -638,6 +799,38 @@ export default function ExaminerWorkspace({
     }
   };
 
+  const [busyExamId, setBusyExamId] = useState(null);
+
+  const publishExam = async (examId) => {
+    setBusyExamId(examId);
+    try {
+      const exam = await api.post(`/exams/${examId}/publish`);
+      setNotice({ tone: STATUS.good, text: `"${exam.title}" is published and visible to students.` });
+      exams.reload();
+      overview.reload();
+    } catch (error) {
+      // The 409 carries the shortfall in the server's own words.
+      setNotice({ tone: STATUS.critical, text: error.message });
+    } finally {
+      setBusyExamId(null);
+    }
+  };
+
+  const unpublishExam = async (examId) => {
+    setBusyExamId(examId);
+    try {
+      const exam = await api.post(`/exams/${examId}/unpublish`);
+      setNotice({ tone: STATUS.warning, text: `"${exam.title}" has been withdrawn from students.` });
+      exams.reload();
+      overview.reload();
+    } catch (error) {
+      // Refused once anyone has started sitting it.
+      setNotice({ tone: STATUS.critical, text: error.message });
+    } finally {
+      setBusyExamId(null);
+    }
+  };
+
   const publish = async (sessionId) => {
     try {
       await api.post(`/grading/results/${sessionId}/publish`);
@@ -659,6 +852,11 @@ export default function ExaminerWorkspace({
   }
 
   const pendingCount = overview.data?.pending_reviews ?? queueItems.length;
+  // Drafts that would publish right now, so the badge counts what is
+  // actionable rather than how many drafts exist.
+  const readyToPublishCount = examItems.filter(
+    (e) => !e.is_published && e.is_ready_to_publish
+  ).length;
   const loading = overview.loading || queue.loading || results.loading || exams.loading;
   const failure = overview.error || queue.error || results.error || exams.error;
 
@@ -694,6 +892,14 @@ export default function ExaminerWorkspace({
               >
                 <Icon className="h-3.5 w-3.5" aria-hidden="true" />
                 {label}
+                {key === "publish" && readyToPublishCount > 0 && (
+                  <span
+                    className="ml-0.5 rounded-full px-1.5 text-[10px] tabular-nums"
+                    style={{ backgroundColor: STATUS.good.bg, color: STATUS.good.text }}
+                  >
+                    {readyToPublishCount}
+                  </span>
+                )}
                 {key === "queue" && pendingCount > 0 && (
                   <span
                     className="ml-0.5 rounded-full px-1.5 text-[10px] tabular-nums"
@@ -752,6 +958,14 @@ export default function ExaminerWorkspace({
               />
             )}
             {tab === "exams" && <ExamsTab exams={examItems} onCreate={onCreateExam} />}
+            {tab === "publish" && (
+              <PublishTab
+                exams={examItems}
+                onPublish={publishExam}
+                onUnpublish={unpublishExam}
+                busyExamId={busyExamId}
+              />
+            )}
             {tab === "queue" && (
               <QueueTab queue={queueItems} onOpenAnswer={setOpenAnswer} onBulkAccept={bulkAccept} />
             )}

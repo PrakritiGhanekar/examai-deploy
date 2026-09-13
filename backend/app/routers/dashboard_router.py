@@ -195,10 +195,13 @@ def examiner_exam_list(
     )
     means = dict(mean_rows)
 
+    from .exams_router import _publishable_question_count, publish_blocker
+
     summaries = []
     for exam in exams:
         total, in_progress, submitted, flagged = sessions.get(exam.id, (0, 0, 0, 0))
         mean = means.get(exam.id)
+        blocker = publish_blocker(db, exam)
         summaries.append(
             schemas.ExamSummaryOut(
                 exam_id=exam.id,
@@ -215,6 +218,10 @@ def examiner_exam_list(
                 pending_reviews=int(pending.get(exam.id, 0)),
                 flagged_sessions=int(flagged or 0),
                 mean_score_percent=round(float(mean), 1) if mean is not None else None,
+                publishable_question_count=_publishable_question_count(db, exam),
+                minimum_questions=schemas.MINIMUM_PUBLISHED_PAPER_SIZE,
+                is_ready_to_publish=blocker is None,
+                blocking_reason=blocker,
             )
         )
     return summaries

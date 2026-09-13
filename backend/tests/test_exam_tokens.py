@@ -4,13 +4,17 @@ from jose import jwt
 
 from app.auth import SECRET_KEY, create_exam_token, hash_token
 from app.models import ExamSession, SessionStatus
+from app.schemas import MINIMUM_PUBLISHED_PAPER_SIZE
 
 OPEN_EXAM = {
     "title": "Open Exam",
     "subject": "Computer Science",
     "duration_minutes": 60,
     "randomize_questions": True,
-    "selection_rules": {"difficulty": {"easy": 1}},
+    # Draws a full-length paper: publishing enforces the platform minimum, and
+    # these tests need a published exam to issue tokens against. What the draw
+    # contains is irrelevant here — none of them opens a paper.
+    "selection_rules": {"difficulty": {"easy": MINIMUM_PUBLISHED_PAPER_SIZE}},
 }
 
 

@@ -16,6 +16,7 @@ import pytest
 from app import models
 from app.answers import AnswerRejected, count_words, validate_answer
 from app.auth import utcnow
+from app.schemas import MINIMUM_PUBLISHED_PAPER_SIZE
 from app.scheduler import auto_submit_session, deadline_for
 from tests.test_attempt import admit, exam_auth, make_question, setup_exam
 
@@ -235,7 +236,8 @@ def _png_bytes(size=(1200, 900)):
 
 def _open_paper_with_image(client, admin_headers, student_headers, index=7):
     """
-    A published one-question paper whose only question takes an image.
+    A published paper whose first question takes an image, padded out to the
+    platform minimum.
 
     Built before the candidate is admitted: an exam's questions are frozen once
     anyone has started sitting it, so attaching afterwards is a 409 by design.
@@ -249,9 +251,18 @@ def _open_paper_with_image(client, admin_headers, student_headers, index=7):
     exam = created.json()
 
     question_id = make_question(client, admin_headers, "image_upload", index)
+    filler = [
+        make_question(client, admin_headers, "mcq", 100 + index * 100 + n)
+        for n in range(MINIMUM_PUBLISHED_PAPER_SIZE - 1)
+    ]
     attached = client.put(
         f"/exams/{exam['id']}/questions",
-        json={"questions": [{"question_id": question_id, "order_index": 0}]},
+        json={
+            "questions": [
+                {"question_id": qid, "order_index": i}
+                for i, qid in enumerate([question_id] + filler)
+            ]
+        },
         headers=admin_headers,
     )
     assert attached.status_code == 200, attached.text
@@ -467,4 +478,5 @@ def test_manual_submit_marks_the_paper(client, admin_headers, student_headers, d
     assert session.status == models.SessionStatus.submitted
     assert session.auto_submitted is False
     assert session.result is not None
-    assert session.result.max_possible_score == 3.0
+    # setup_exam builds a paper at the platform minimum, one mark per question.
+    assert session.result.max_possible_score == float(MINIMUM_PUBLISHED_PAPER_SIZE)

@@ -44,6 +44,10 @@ export const EXAM_SUMMARIES = [
     pending_reviews: 22,
     flagged_sessions: 4,
     mean_score_percent: 71.2,
+    publishable_question_count: 20,
+    minimum_questions: 20,
+    is_ready_to_publish: true,
+    blocking_reason: null,
   },
   {
     exam_id: 38,
@@ -60,6 +64,11 @@ export const EXAM_SUMMARIES = [
     pending_reviews: 11,
     flagged_sessions: 2,
     mean_score_percent: 64.8,
+    publishable_question_count: 15,
+    minimum_questions: 20,
+    is_ready_to_publish: false,
+    blocking_reason:
+      "This exam has 15 question(s); the minimum for a published exam is 20. Attach 5 more before publishing.",
   },
   {
     exam_id: 35,
@@ -76,6 +85,11 @@ export const EXAM_SUMMARIES = [
     pending_reviews: 0,
     flagged_sessions: 0,
     mean_score_percent: 78.9,
+    publishable_question_count: 10,
+    minimum_questions: 20,
+    is_ready_to_publish: false,
+    blocking_reason:
+      "This exam has 10 question(s); the minimum for a published exam is 20. Attach 10 more before publishing.",
   },
   {
     exam_id: 44,
@@ -92,6 +106,31 @@ export const EXAM_SUMMARIES = [
     pending_reviews: 0,
     flagged_sessions: 0,
     mean_score_percent: null,
+    publishable_question_count: 20,
+    minimum_questions: 20,
+    is_ready_to_publish: true,
+    blocking_reason: null,
+  },
+  {
+    exam_id: 47,
+    title: "Algorithms — Unit Test 1",
+    subject: "Computer Science",
+    duration_minutes: 45,
+    question_count: 17,
+    is_published: false,
+    scheduled_start: "2026-09-22T10:00:00Z",
+    scheduled_end: "2026-09-22T11:00:00Z",
+    sessions_total: 0,
+    sessions_in_progress: 0,
+    sessions_submitted: 0,
+    pending_reviews: 0,
+    flagged_sessions: 0,
+    mean_score_percent: null,
+    publishable_question_count: 17,
+    minimum_questions: 20,
+    is_ready_to_publish: false,
+    blocking_reason:
+      "This exam has 17 question(s); the minimum for a published exam is 20. Attach 3 more before publishing.",
   },
 ];
 

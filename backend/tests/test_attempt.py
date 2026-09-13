@@ -11,6 +11,7 @@ from datetime import timedelta
 
 from app.auth import utcnow
 from app.models import Answer, Exam, ExamSession, SessionStatus
+from app.schemas import MINIMUM_PUBLISHED_PAPER_SIZE
 
 SUBJECT = "Computer Science"
 
@@ -38,7 +39,17 @@ def make_question(client, headers, question_type="mcq", index=0):
 
 
 def setup_exam(client, admin_headers, duration_minutes=60, **overrides):
-    """A published three-question paper: one of each answerable type."""
+    """
+    A published paper whose first three questions are one of each answerable
+    type, padded out to the platform minimum.
+
+    Only the first three are returned: the tests that use this are about
+    sitting and marking a paper, not about its length, so they address the
+    three they care about and ignore the filler. The padding exists because
+    publishing enforces MINIMUM_PUBLISHED_PAPER_SIZE, and a fixture that
+    quietly dodged that rule would be testing a paper no examiner could
+    actually publish.
+    """
     payload = {
         "title": "Attempt Exam",
         "subject": SUBJECT,
@@ -54,10 +65,15 @@ def setup_exam(client, admin_headers, duration_minutes=60, **overrides):
         make_question(client, admin_headers, "short_answer", 1),
         make_question(client, admin_headers, "long_answer", 2),
     ]
+    filler = [
+        make_question(client, admin_headers, "mcq", index)
+        for index in range(3, MINIMUM_PUBLISHED_PAPER_SIZE)
+    ]
+
     attached = client.put(
         f"/exams/{exam['id']}/questions",
         json={"questions": [{"question_id": qid, "order_index": i}
-                            for i, qid in enumerate(question_ids)]},
+                            for i, qid in enumerate(question_ids + filler)]},
         headers=admin_headers,
     )
     assert attached.status_code == 200, attached.text
@@ -94,7 +110,13 @@ def test_student_can_fetch_their_paper(client, admin_headers, student_headers, s
     assert paper["exam_id"] == exam["id"]
     assert paper["title"] == "Attempt Exam"
     assert paper["duration_minutes"] == 60
-    assert [q["id"] for q in paper["questions"]] == question_ids
+
+    # The paper is the full attached list, in the order it was attached.
+    # setup_exam returns only the three questions the attempt tests address by
+    # id; the rest is padding to reach the publishable minimum.
+    served = [q["id"] for q in paper["questions"]]
+    assert len(served) == MINIMUM_PUBLISHED_PAPER_SIZE
+    assert served[: len(question_ids)] == question_ids
 
 
 def test_paper_never_reveals_which_option_is_correct(client, admin_headers, student_headers):
