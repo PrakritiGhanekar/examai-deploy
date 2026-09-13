@@ -16,7 +16,7 @@
  * never re-created.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlignLeft,
   CheckCircle2,
@@ -25,13 +25,11 @@ import {
   FileText,
   FileUp,
   Image as ImageIcon,
-  Info,
   Library,
   ListChecks,
   Loader2,
   Plus,
   Search,
-  Settings2,
   Shuffle,
   Trash2,
   X,
@@ -39,7 +37,7 @@ import {
 
 import { api } from "../../lib/api";
 import { COLORS, STATUS } from "../../lib/theme";
-import { Badge, Button, Meter, Panel } from "../ui/primitives";
+import { Badge, Button, Panel } from "../ui/primitives";
 
 // Mirrors STANDARD_TYPE_MIX and STANDARD_PAPER_SIZE in the backend's
 // schemas.py. The backend is the authority — it refuses to publish a standard
@@ -120,6 +118,9 @@ function validate(settings, paper) {
   if (!settings.subject.trim()) problems.push("The exam needs a subject.");
   if (!Number(settings.duration) || Number(settings.duration) <= 0)
     problems.push("Duration must be more than zero minutes.");
+  const threshold = Number(settings.reviewThreshold);
+  if (!Number.isFinite(threshold) || threshold < 0 || threshold > 100)
+    problems.push("The review threshold must be between 0 and 100.");
 
   paper.forEach((q, i) => {
     if (q.kind !== "draft") return;
@@ -170,132 +171,6 @@ function toQuestionPayload(q, subject) {
 // The paper being assembled
 // ---------------------------------------------------------------------------
 
-function PaperPanel({ paper, settings, activeKey, onSelect, onRemove, onClear }) {
-  const totalMarks = paper.reduce((sum, q) => sum + (Number(q.marks) || 0), 0);
-
-  const tally = useMemo(() => {
-    const counts = { mcq: 0, multi_select: 0, short_answer: 0, long_answer: 0, image_upload: 0 };
-    for (const q of paper) if (q.type in counts) counts[q.type] += 1;
-    return counts;
-  }, [paper]);
-
-  const target = settings.standardPaper ? STANDARD_SIZE : MINIMUM_SIZE;
-  const meetsSize = paper.length >= target && (!settings.standardPaper || paper.length === STANDARD_SIZE);
-
-  return (
-    <Panel
-      title="Paper"
-      subtitle={`${paper.length} questions · ${totalMarks} marks`}
-      action={
-        paper.length > 0 ? (
-          <Button variant="ghost" onClick={onClear}>
-            Clear
-          </Button>
-        ) : null
-      }
-      bodyClass="p-0"
-    >
-      <div className="border-b p-3" style={{ borderColor: COLORS.border }}>
-        <Meter
-          value={Math.min(paper.length, target)}
-          max={target}
-          tone={meetsSize ? STATUS.good : STATUS.warning}
-          label={
-            settings.standardPaper
-              ? `${paper.length} of exactly ${STANDARD_SIZE} (standard paper)`
-              : `${paper.length} of ${MINIMUM_SIZE} minimum`
-          }
-          showValue={false}
-          height={5}
-        />
-
-        {settings.standardPaper && (
-          <ul className="mt-2 space-y-1">
-            {Object.entries(STANDARD_MIX).map(([type, want]) => {
-              const have = tally[type] || 0;
-              const done = have === want;
-              return (
-                <li key={type} className="flex items-center justify-between text-[10px]">
-                  <span style={{ color: COLORS.inkMuted }}>{typeMeta(type).label}</span>
-                  <span
-                    className="tabular-nums font-medium"
-                    style={{ color: done ? STATUS.good.text : STATUS.warning.text }}
-                  >
-                    {have} / {want}
-                  </span>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </div>
-
-      {paper.length === 0 ? (
-        <p className="px-4 py-10 text-center text-xs" style={{ color: COLORS.inkFaint }}>
-          Add questions from the bank, or write new ones.
-        </p>
-      ) : (
-        <ul>
-          {paper.map((q, index) => {
-            const key = q.kind === "bank" ? `b${q.id}` : `d${q.localId}`;
-            const meta = typeMeta(q.type);
-            const Icon = meta.icon;
-            return (
-              <li key={key}>
-                <div
-                  className="flex w-full items-start gap-2 border-b px-3 py-2.5 last:border-b-0 hover:bg-[#FAFAFA]"
-                  style={{
-                    borderColor: COLORS.border,
-                    backgroundColor: key === activeKey ? COLORS.accentSoft : undefined,
-                  }}
-                >
-                  <span className="mt-0.5 w-4 shrink-0 text-[11px] tabular-nums" style={{ color: COLORS.inkFaint }}>
-                    {index + 1}
-                  </span>
-                  <button
-                    onClick={() => onSelect(q)}
-                    className="min-w-0 flex-1 text-left"
-                    disabled={q.kind === "bank"}
-                  >
-                    <span className="flex items-center gap-1.5">
-                      <Icon className="h-3 w-3 shrink-0" style={{ color: COLORS.inkMuted }} aria-hidden="true" />
-                      <span className="text-[10px]" style={{ color: COLORS.inkMuted }}>
-                        {meta.label}
-                      </span>
-                      {q.kind === "bank" ? (
-                        <span className="text-[9px]" style={{ color: COLORS.inkFaint }}>
-                          from bank
-                        </span>
-                      ) : (
-                        <span className="text-[9px]" style={{ color: COLORS.accent }}>
-                          new
-                        </span>
-                      )}
-                      <span className="ml-auto text-[10px] tabular-nums" style={{ color: COLORS.inkFaint }}>
-                        {q.marks}m
-                      </span>
-                    </span>
-                    <span className="mt-0.5 line-clamp-2 block text-xs">
-                      {q.prompt || <span style={{ color: COLORS.inkFaint }}>Untitled question</span>}
-                    </span>
-                  </button>
-                  <button
-                    onClick={() => onRemove(q)}
-                    className="mt-0.5 rounded p-0.5 hover:bg-[#F0F0F0]"
-                    aria-label={`Remove question ${index + 1}`}
-                  >
-                    <X className="h-3.5 w-3.5" style={{ color: COLORS.inkFaint }} />
-                  </button>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </Panel>
-  );
-}
-
 // ---------------------------------------------------------------------------
 // Question bank
 // ---------------------------------------------------------------------------
@@ -304,11 +179,15 @@ function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
   const [questionType, setQuestionType] = useState("");
   const [difficulty, setDifficulty] = useState("");
   const [search, setSearch] = useState("");
-  const [bank, setBank] = useState([]);
-  const [total, setTotal] = useState(0);
+  // Rows are stored with the subject they were fetched for. Reading them back
+  // through that key means a subject change shows nothing stale rather than
+  // offering a question from the previous subject — which would then be
+  // attached to an exam that does not cover it.
+  const [bank, setBank] = useState({ subject: null, items: [], total: 0 });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [working, setWorking] = useState(false);
+  const [hasLoaded, setHasLoaded] = useState(false);
+  const [working, setWorking] = useState(null);
 
   const chosen = useMemo(
     () => new Set(paper.filter((q) => q.kind === "bank").map((q) => q.id)),
@@ -317,7 +196,7 @@ function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
 
   const query = useCallback(
     (extra = {}) => {
-      const params = new URLSearchParams({ subject: settings.subject, limit: "100" });
+      const params = new URLSearchParams({ subject: settings.subject.trim(), limit: "100" });
       if (questionType) params.set("question_type", questionType);
       if (difficulty) params.set("difficulty", difficulty);
       if (search.trim()) params.set("search", search.trim());
@@ -336,6 +215,7 @@ function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
     // keystroke. setLoading moves inside the timer with it: setting it in the
     // effect body would cascade a render on every keystroke to show a spinner
     // for a request that has not been made yet.
+    const forSubject = settings.subject.trim();
     const timer = setTimeout(() => {
       if (cancelled) return;
       setLoading(true);
@@ -343,25 +223,29 @@ function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
         .get(`/questions?${query()}`)
         .then((data) => {
           if (cancelled) return;
-          setBank(data.items);
-          setTotal(data.total);
+          setBank({ subject: forSubject, items: data.items, total: data.total });
           setError("");
         })
         .catch((err) => {
           if (cancelled) return;
           setError(err.message);
-          setBank([]);
+          setBank({ subject: forSubject, items: [], total: 0 });
         })
         .finally(() => {
-          if (!cancelled) setLoading(false);
+          if (cancelled) return;
+          setLoading(false);
+          setHasLoaded(true);
         });
     }, 250);
 
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      // Without this, clearing the subject while a request was in flight left
+      // the spinner running with no request behind it and no way back.
+      setLoading(false);
     };
-  }, [query, hasSubject]);
+  }, [query, hasSubject, settings.subject]);
 
   /**
    * Draw without replacement from the filtered pool.
@@ -371,7 +255,7 @@ function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
    * four finds out at publish, or worse, does not.
    */
   const pickRandom = async (n) => {
-    setWorking(true);
+    setWorking(`pick-${n}`);
     try {
       const data = await api.get(`/questions?${query()}`);
       const pool = data.items.filter((q) => !chosen.has(q.id));
@@ -388,16 +272,36 @@ function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
     } catch (err) {
       onNotice({ tone: STATUS.critical, text: err.message });
     } finally {
-      setWorking(false);
+      setWorking(null);
     }
   };
 
   /** Top the paper up to the standard 12 / 5 / 3 mix from this subject. */
   const fillStandard = async () => {
-    setWorking(true);
+    setWorking("fill");
     try {
       const tally = { mcq: 0, short_answer: 0, long_answer: 0 };
       for (const q of paper) if (q.type in tally) tally[q.type] += 1;
+
+      // Questions already on the paper that are not part of the mix still
+      // occupy slots in the twenty. Topping the three types up to 12/5/3 while
+      // ignoring these produced a 22-question paper reported as a standard 20.
+      const offMix = paper.length - (tally.mcq + tally.short_answer + tally.long_answer);
+      const overQuota = Object.entries(STANDARD_MIX)
+        .map(([type, want]) => Math.max(0, tally[type] - want))
+        .reduce((a, b) => a + b, 0);
+
+      if (offMix + overQuota > 0) {
+        const parts = [];
+        if (offMix > 0)
+          parts.push(`${offMix} question(s) outside the mix (multi-select or handwritten)`);
+        if (overQuota > 0) parts.push(`${overQuota} question(s) over a type's reference count`);
+        onNotice({
+          tone: STATUS.warning,
+          text: `The paper already holds ${parts.join(" and ")}, so topping it up would overshoot ${STANDARD_SIZE}. Remove those first, or clear the paper. Nothing was added.`,
+        });
+        return;
+      }
 
       const additions = [];
       const shortfalls = [];
@@ -406,7 +310,7 @@ function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
         const needed = want - tally[type];
         if (needed <= 0) continue;
         const params = new URLSearchParams({
-          subject: settings.subject,
+          subject: settings.subject.trim(),
           question_type: type,
           limit: "100",
         });
@@ -429,24 +333,39 @@ function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
         return;
       }
       onBulkAdd(additions.map(fromBank));
-      onNotice({ tone: STATUS.good, text: `Filled to the standard ${STANDARD_SIZE}-question mix.` });
+      const resulting = paper.length + additions.length;
+      onNotice(
+        resulting === STANDARD_SIZE
+          ? { tone: STATUS.good, text: `Filled to the standard ${STANDARD_SIZE}-question mix.` }
+          : {
+              tone: STATUS.warning,
+              text: `Added ${additions.length} question(s); the paper is now ${resulting}, not ${STANDARD_SIZE}.`,
+            }
+      );
     } catch (err) {
       onNotice({ tone: STATUS.critical, text: err.message });
     } finally {
-      setWorking(false);
+      setWorking(null);
     }
   };
 
-  const rows = hasSubject ? bank : [];
-  const matching = hasSubject ? total : 0;
+  // Only show rows that belong to the subject currently on the form.
+  const current = hasSubject && bank.subject === settings.subject.trim();
+  const rows = current ? bank.items : [];
+  const matching = current ? bank.total : 0;
+  // The API caps this page at 100; saying "127 match" above a list of 100 and
+  // pickers that can only see 100 would be a lie about what is reachable.
+  const capped = matching > rows.length;
 
   return (
     <Panel
       title="Question bank"
       subtitle={
-        hasSubject
-          ? `${matching} question${matching === 1 ? "" : "s"} match in ${settings.subject}`
-          : "Choose a subject in the settings above"
+        !hasSubject
+          ? "Choose a subject in the settings above"
+          : capped
+            ? `Showing the first ${rows.length} of ${matching} matches in ${settings.subject} — narrow the filters to reach the rest`
+            : `${matching} question${matching === 1 ? "" : "s"} match in ${settings.subject}`
       }
       bodyClass="p-0"
     >
@@ -484,26 +403,40 @@ function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
         <select
           value={difficulty}
           onChange={(e) => setDifficulty(e.target.value)}
-          className="rounded border px-2 py-1.5 text-xs capitalize outline-none focus:border-[#6264A7]"
+          className="rounded border px-2 py-1.5 text-xs outline-none focus:border-[#6264A7]"
           style={{ borderColor: COLORS.borderStrong }}
         >
           <option value="">All difficulties</option>
           {DIFFICULTIES.map((d) => (
-            <option key={d} value={d}>
+            <option key={d} value={d} className="capitalize">
               {d}
             </option>
           ))}
         </select>
 
         <div className="ml-auto flex items-center gap-1.5">
-          <Button variant="secondary" disabled={working || !rows.length} onClick={() => pickRandom(5)}>
-            <Shuffle className="h-3.5 w-3.5" /> Pick 5
+          <Button variant="secondary" disabled={!!working || !rows.length} onClick={() => pickRandom(5)}>
+            {working === "pick-5" ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Shuffle className="h-3.5 w-3.5" />
+            )}
+            Pick 5
           </Button>
-          <Button variant="secondary" disabled={working || !rows.length} onClick={() => pickRandom(10)}>
-            <Shuffle className="h-3.5 w-3.5" /> Pick 10
+          <Button variant="secondary" disabled={!!working || !rows.length} onClick={() => pickRandom(10)}>
+            {working === "pick-10" ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Shuffle className="h-3.5 w-3.5" />
+            )}
+            Pick 10
           </Button>
-          <Button variant="primary" disabled={working || !hasSubject} onClick={fillStandard}>
-            {working ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ListChecks className="h-3.5 w-3.5" />}
+          <Button variant="primary" disabled={!!working || !hasSubject} onClick={fillStandard}>
+            {working === "fill" ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <ListChecks className="h-3.5 w-3.5" />
+            )}
             Fill a standard 20
           </Button>
         </div>
@@ -521,9 +454,13 @@ function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
         </div>
       ) : rows.length === 0 ? (
         <p className="py-12 text-center text-xs" style={{ color: COLORS.inkFaint }}>
-          {hasSubject
-            ? "No questions match these filters."
-            : "Set the exam's subject to browse its questions."}
+          {!hasSubject
+            ? "Set the exam's subject to browse its questions."
+            : error
+              ? "The bank could not be loaded."
+              : hasLoaded
+                ? "No questions match these filters."
+                : "Loading the bank…"}
         </p>
       ) : (
         <ul className="max-h-[520px] overflow-y-auto">
@@ -555,7 +492,7 @@ function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
                       </span>
                     )}
                     <span className="text-[10px] tabular-nums" style={{ color: COLORS.inkFaint }}>
-                      {question.max_marks} marks
+                      {question.max_marks} {question.max_marks === 1 ? "mark" : "marks"}
                     </span>
                   </div>
                 </div>
@@ -839,168 +776,501 @@ function QuestionEditor({ draft, onPatch, onRemove, onAddNew }) {
 }
 
 // ---------------------------------------------------------------------------
-// Settings
+// The sticky Exam Builder
 // ---------------------------------------------------------------------------
 
-function ExamSettings({ settings, setSettings, subjects }) {
-  const set = (changes) => setSettings((s) => ({ ...s, ...changes }));
+/**
+ * Quota rows.
+ *
+ * The three types the house standard is defined over always show a target,
+ * because that is the shape an examiner is working towards. Anything else on
+ * the paper — multi-select, handwritten — is counted under "other" rather
+ * than hidden, so the per-type numbers always add up to the total. A
+ * breakdown that silently omits two of five types is worse than none.
+ */
+function QuotaRows({ tally, standardPaper }) {
+  const rows = Object.entries(STANDARD_MIX).map(([type, target]) => ({
+    type,
+    label: typeMeta(type).label,
+    have: tally[type] || 0,
+    target: standardPaper ? target : null,
+  }));
+
+  const other = (tally.multi_select || 0) + (tally.image_upload || 0);
+  if (other > 0) rows.push({ type: "other", label: "Other types", have: other, target: null });
 
   return (
-    <Panel title="Exam settings" subtitle="Applies to the whole paper">
-      <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-        <div>
-          <label className="mb-1 block text-[11px] font-medium" htmlFor="e-title">
-            Title
-          </label>
-          <input
-            id="e-title"
-            value={settings.title}
-            onChange={(e) => set({ title: e.target.value })}
-            className="w-full rounded border px-2 py-1.5 text-xs outline-none focus:border-[#6264A7]"
-            style={{ borderColor: COLORS.borderStrong }}
-          />
-        </div>
-        <div>
-          <label className="mb-1 block text-[11px] font-medium" htmlFor="e-subject">
-            Subject
-          </label>
-          {/* A datalist rather than a plain select: the bank's existing
-              subjects are the useful suggestions, but a brand-new subject
-              must still be typeable or the first exam in it is impossible. */}
-          <input
-            id="e-subject"
-            list="known-subjects"
-            value={settings.subject}
-            onChange={(e) => set({ subject: e.target.value })}
-            placeholder="e.g. Computer Science"
-            className="w-full rounded border px-2 py-1.5 text-xs outline-none focus:border-[#6264A7]"
-            style={{ borderColor: COLORS.borderStrong }}
-          />
-          <datalist id="known-subjects">
-            {subjects.map((s) => (
-              <option key={s} value={s} />
-            ))}
-          </datalist>
-        </div>
-        <div>
-          <label className="mb-1 block text-[11px] font-medium" htmlFor="e-duration">
-            Duration (minutes)
-          </label>
-          <input
-            id="e-duration"
-            type="number"
-            min={1}
-            value={settings.duration}
-            onChange={(e) => set({ duration: e.target.value })}
-            className="w-full rounded border px-2 py-1.5 text-xs tabular-nums outline-none focus:border-[#6264A7]"
-            style={{ borderColor: COLORS.borderStrong }}
-          />
-        </div>
-        <div>
-          <label className="mb-1 block text-[11px] font-medium" htmlFor="e-threshold">
-            Flag for review above
-          </label>
-          <input
-            id="e-threshold"
-            type="number"
-            min={0}
-            max={100}
-            value={settings.reviewThreshold}
-            onChange={(e) => set({ reviewThreshold: e.target.value })}
-            className="w-full rounded border px-2 py-1.5 text-xs tabular-nums outline-none focus:border-[#6264A7]"
-            style={{ borderColor: COLORS.borderStrong }}
-          />
-        </div>
+    <ul className="space-y-1.5">
+      {rows.map(({ type, label, have, target }) => {
+        const met = target !== null && have === target;
+        const over = target !== null && have > target;
+        const tone = target === null ? null : met ? STATUS.good : over ? STATUS.critical : STATUS.warning;
+
+        return (
+          <li key={type}>
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-[11px]" style={{ color: COLORS.inkMuted }}>
+                {label}
+              </span>
+              <span
+                className="text-[11px] font-medium tabular-nums"
+                style={{ color: tone ? tone.text : COLORS.ink }}
+              >
+                {have}
+                {target !== null && <span style={{ color: COLORS.inkFaint }}> / {target}</span>}
+              </span>
+            </div>
+            {target !== null && (
+              <div
+                className="mt-1 h-1 w-full overflow-hidden rounded-full"
+                style={{ backgroundColor: tone ? tone.bg : "#EEE" }}
+              >
+                <div
+                  className="h-full rounded-full transition-[width] duration-300"
+                  style={{
+                    width: `${Math.min(100, (have / target) * 100)}%`,
+                    backgroundColor: tone ? tone.text : COLORS.accent,
+                  }}
+                />
+              </div>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** The summary an examiner confirms before the paper goes out to students. */
+function PublishConfirmation({ settings, paper, tally, onBack, onConfirm, busy }) {
+  const totalMarks = paper.reduce((sum, q) => sum + (Number(q.marks) || 0), 0);
+  const fromBankCount = paper.filter((q) => q.kind === "bank").length;
+  const newCount = paper.length - fromBankCount;
+
+  const lines = [
+    ["Title", settings.title.trim() || "—"],
+    ["Subject", settings.subject.trim() || "—"],
+    ["Duration", `${settings.duration} minutes`],
+    ["Questions", `${paper.length} · ${totalMarks} marks`],
+    ["Sourced", `${fromBankCount} from the bank, ${newCount} newly written`],
+    ["Shape", settings.standardPaper ? `Standard ${STANDARD_SIZE} (${STANDARD_MIX.mcq}/${STANDARD_MIX.short_answer}/${STANDARD_MIX.long_answer})` : "Free-form"],
+    ["Negative marking", settings.negativeMarking ? `On · ${settings.multiSelectScoring.replace(/_/g, " ")}` : "Off"],
+    ["Flag for review above", `${settings.reviewThreshold} suspicion`],
+  ];
+
+  return (
+    <div className="space-y-3">
+      <div
+        className="rounded border px-3 py-2.5"
+        style={{ borderColor: COLORS.accentBorder, backgroundColor: COLORS.accentSoft }}
+      >
+        <p className="text-xs font-semibold" style={{ color: COLORS.accentDark }}>
+          Publish this exam?
+        </p>
+        <p className="mt-0.5 text-[11px]" style={{ color: COLORS.accentDark }}>
+          It becomes visible to every student straight away. You can withdraw it from the Publish tab
+          until someone starts sitting it.
+        </p>
       </div>
 
-      <div className="mt-4 grid gap-3 md:grid-cols-3">
-        <label
-          className="flex cursor-pointer items-start gap-2.5 rounded border px-3 py-2.5"
-          style={{
-            borderColor: settings.standardPaper ? COLORS.accentBorder : COLORS.border,
-            backgroundColor: settings.standardPaper ? COLORS.accentSoft : "#FFFFFF",
-          }}
-        >
-          <input
-            type="checkbox"
-            checked={settings.standardPaper}
-            onChange={(e) => set({ standardPaper: e.target.checked })}
-            className="mt-0.5 h-3.5 w-3.5 accent-[#6264A7]"
-          />
-          <span>
-            <span className="block text-xs font-medium">Standard paper</span>
-            <span className="block text-[10px]" style={{ color: COLORS.inkMuted }}>
-              Exactly {STANDARD_SIZE} questions in a {STANDARD_MIX.mcq}/{STANDARD_MIX.short_answer}/
-              {STANDARD_MIX.long_answer} mix. Refused at publish if the paper does not match.
-            </span>
-          </span>
-        </label>
+      <dl className="space-y-1.5">
+        {lines.map(([label, value]) => (
+          <div key={label} className="flex items-baseline justify-between gap-3">
+            <dt className="text-[11px] shrink-0" style={{ color: COLORS.inkMuted }}>
+              {label}
+            </dt>
+            <dd className="text-[11px] text-right font-medium">{value}</dd>
+          </div>
+        ))}
+      </dl>
 
-        <label
-          className="flex cursor-pointer items-start gap-2.5 rounded border px-3 py-2.5"
-          style={{
-            borderColor: settings.negativeMarking ? COLORS.accentBorder : COLORS.border,
-            backgroundColor: settings.negativeMarking ? COLORS.accentSoft : "#FFFFFF",
-          }}
-        >
-          <input
-            type="checkbox"
-            checked={settings.negativeMarking}
-            onChange={(e) => set({ negativeMarking: e.target.checked })}
-            className="mt-0.5 h-3.5 w-3.5 accent-[#6264A7]"
-          />
-          <span>
-            <span className="block text-xs font-medium">Negative marking</span>
-            <span className="block text-[10px]" style={{ color: COLORS.inkMuted }}>
-              Deducts the per-question penalty for a wrong option. Unattempted questions are never
-              penalised.
-            </span>
-          </span>
-        </label>
-
-        <div className="flex items-start gap-2.5 rounded border px-3 py-2.5" style={{ borderColor: COLORS.border }}>
-          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" style={{ color: COLORS.inkFaint }} aria-hidden="true" />
-          <span>
-            <span className="block text-xs font-medium">Randomised papers</span>
-            <span className="block text-[10px]" style={{ color: COLORS.inkMuted }}>
-              Per-student selection needs rules rather than a fixed list, so it is configured on the
-              exam after creation.
-            </span>
-          </span>
-        </div>
+      <div className="border-t pt-2.5" style={{ borderColor: COLORS.border }}>
+        <QuotaRows tally={tally} standardPaper={settings.standardPaper} />
       </div>
 
-      {settings.negativeMarking && (
-        <div className="mt-3">
-          <label className="mb-1 block text-[11px] font-medium" htmlFor="e-multi">
-            Multi-select scoring
-          </label>
-          <select
-            id="e-multi"
-            value={settings.multiSelectScoring}
-            onChange={(e) => set({ multiSelectScoring: e.target.value })}
-            className="rounded border px-2 py-1.5 text-xs outline-none focus:border-[#6264A7]"
-            style={{ borderColor: COLORS.borderStrong }}
-          >
-            <option value="all_or_nothing">All or nothing — every correct option, no extras</option>
-            <option value="partial_credit">Partial credit — (correct − incorrect) ÷ total</option>
-          </select>
+      <div className="flex gap-2">
+        <Button variant="secondary" className="flex-1" onClick={onBack} disabled={busy}>
+          Back
+        </Button>
+        <Button variant="primary" className="flex-1" onClick={onConfirm} disabled={busy}>
+          {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+          Publish
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The right-hand column: quota, the paper itself, the configuration form and
+ * the publish action, in that order.
+ *
+ * Sticky because assembling a paper means scrolling a long bank on the left
+ * while watching the count on the right. A tracker that scrolls away is a
+ * tracker you stop consulting, and the whole point of the quota is that it is
+ * visible while you pick.
+ */
+function ExamBuilderPanel({
+  settings,
+  setSettings,
+  paper,
+  subjects,
+  onRemove,
+  onClear,
+  onSelectDraft,
+  busy,
+  confirming,
+  setConfirming,
+  onSave,
+}) {
+  const set = (changes) => setSettings((s) => ({ ...s, ...changes }));
+
+  const tally = useMemo(() => {
+    const counts = { mcq: 0, multi_select: 0, short_answer: 0, long_answer: 0, image_upload: 0 };
+    for (const q of paper) if (q.type in counts) counts[q.type] += 1;
+    return counts;
+  }, [paper]);
+
+  const totalMarks = paper.reduce((sum, q) => sum + (Number(q.marks) || 0), 0);
+
+  // What the server actually enforces, checked here so the button and the
+  // endpoint agree. A standard paper is exactly twenty questions carrying at
+  // least one of each of the three types; 12/5/3 is the reference mix the
+  // quota rows aim at, not a requirement. Gating on the exact split made this
+  // screen refuse papers the Publish tab would happily accept — two panels in
+  // one app disagreeing about the same paper.
+  const missingTypes = Object.keys(STANDARD_MIX).filter((t) => (tally[t] || 0) < 1);
+  const complete = settings.standardPaper
+    ? paper.length === STANDARD_SIZE && missingTypes.length === 0
+    : paper.length >= MINIMUM_SIZE;
+
+  const sizeTone = complete
+    ? STATUS.good
+    : paper.length > STANDARD_SIZE && settings.standardPaper
+      ? STATUS.critical
+      : STATUS.warning;
+
+  return (
+    <div className="lg:sticky lg:top-[76px]">
+      <Panel
+        title="Exam builder"
+        subtitle={`${paper.length} selected · ${totalMarks} marks`}
+        action={
+          paper.length > 0 && !confirming ? (
+            <Button variant="ghost" onClick={onClear}>
+              Clear
+            </Button>
+          ) : null
+        }
+        bodyClass="p-0"
+      >
+        {/* ---- quota ---- */}
+        <div className="border-b p-3.5" style={{ borderColor: COLORS.border }}>
+          <div className="mb-1.5 flex items-baseline justify-between">
+            <span className="text-[11px]" style={{ color: COLORS.inkMuted }}>
+              {settings.standardPaper ? "Standard paper" : "Paper length"}
+            </span>
+            <span className="text-lg font-semibold tabular-nums" style={{ color: sizeTone.text }}>
+              {paper.length}
+              <span className="text-xs font-normal" style={{ color: COLORS.inkFaint }}>
+                {" "}
+                / {settings.standardPaper ? STANDARD_SIZE : MINIMUM_SIZE}
+              </span>
+            </span>
+          </div>
+          <div className="h-1.5 w-full overflow-hidden rounded-full" style={{ backgroundColor: sizeTone.bg }}>
+            <div
+              className="h-full rounded-full transition-[width] duration-300"
+              style={{
+                width: `${Math.min(100, (paper.length / (settings.standardPaper ? STANDARD_SIZE : MINIMUM_SIZE)) * 100)}%`,
+                backgroundColor: sizeTone.text,
+              }}
+            />
+          </div>
+
+          <div className="mt-3">
+            <QuotaRows tally={tally} standardPaper={settings.standardPaper} />
+          </div>
+
+          {!complete && (
+            <p className="mt-2.5 text-[10px]" style={{ color: COLORS.inkMuted }}>
+              {!settings.standardPaper
+                ? `At least ${MINIMUM_SIZE} questions are needed to publish.`
+                : paper.length !== STANDARD_SIZE
+                  ? `A standard paper is exactly ${STANDARD_SIZE} questions — you have ${paper.length}.`
+                  : `Add at least one ${missingTypes.map((t) => typeMeta(t).label.toLowerCase()).join(" and one ")} question.`}
+            </p>
+          )}
+
+          {settings.standardPaper && (
+            <p className="mt-1 text-[10px]" style={{ color: COLORS.inkFaint }}>
+              The per-type numbers above are the reference mix. Publishing needs the total and at
+              least one of each type, not the exact split.
+            </p>
+          )}
         </div>
-      )}
-    </Panel>
+
+        {confirming && !complete ? (
+          <div className="p-3.5">
+            <div
+              className="rounded border px-3 py-2.5 text-[11px]"
+              style={{ borderColor: STATUS.warning.border, backgroundColor: STATUS.warning.bg, color: STATUS.warning.text }}
+            >
+              The paper changed and no longer meets the rules for publishing, so this summary is out
+              of date.
+            </div>
+            <Button variant="secondary" className="mt-2.5 w-full" onClick={() => setConfirming(false)}>
+              Back to the builder
+            </Button>
+          </div>
+        ) : confirming ? (
+          <div className="p-3.5">
+            <PublishConfirmation
+              settings={settings}
+              paper={paper}
+              tally={tally}
+              busy={!!busy}
+              onBack={() => setConfirming(false)}
+              onConfirm={() => onSave({ publish: true })}
+            />
+          </div>
+        ) : (
+          <>
+            {/* ---- the selected questions ---- */}
+            <div className="border-b" style={{ borderColor: COLORS.border }}>
+              {paper.length === 0 ? (
+                <p className="px-4 py-8 text-center text-xs" style={{ color: COLORS.inkFaint }}>
+                  Add questions from the bank on the left, or write new ones.
+                </p>
+              ) : (
+                <ul className="max-h-[280px] overflow-y-auto">
+                  {paper.map((q, index) => {
+                    const key = q.kind === "bank" ? `b${q.id}` : `d${q.localId}`;
+                    const Icon = typeMeta(q.type).icon;
+                    return (
+                      <li
+                        key={key}
+                        className="flex items-start gap-2 border-b px-3 py-2 last:border-b-0"
+                        style={{ borderColor: COLORS.border }}
+                      >
+                        <span
+                          className="mt-0.5 w-4 shrink-0 text-[10px] tabular-nums"
+                          style={{ color: COLORS.inkFaint }}
+                        >
+                          {index + 1}
+                        </span>
+                        <button
+                          onClick={() => q.kind === "draft" && onSelectDraft(q)}
+                          className="min-w-0 flex-1 text-left"
+                          disabled={q.kind === "bank"}
+                        >
+                          <span className="flex items-center gap-1.5">
+                            <Icon className="h-3 w-3 shrink-0" style={{ color: COLORS.inkMuted }} aria-hidden="true" />
+                            <span className="text-[9px]" style={{ color: q.kind === "draft" ? COLORS.accent : COLORS.inkFaint }}>
+                              {q.kind === "draft" ? "new" : "bank"}
+                            </span>
+                            <span className="ml-auto text-[10px] tabular-nums" style={{ color: COLORS.inkFaint }}>
+                              {q.marks}m
+                            </span>
+                          </span>
+                          <span className="mt-0.5 line-clamp-2 block text-[11px]">
+                            {q.prompt || <span style={{ color: COLORS.inkFaint }}>Untitled question</span>}
+                          </span>
+                        </button>
+                        <button
+                          onClick={() => onRemove(q)}
+                          className="mt-0.5 rounded p-0.5 hover:bg-[#F0F0F0]"
+                          aria-label={`Remove question ${index + 1}`}
+                        >
+                          <X className="h-3.5 w-3.5" style={{ color: COLORS.inkFaint }} />
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+
+            {/* ---- configuration ---- */}
+            <div className="space-y-3 p-3.5">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium" htmlFor="e-title">
+                  Title
+                </label>
+                <input
+                  id="e-title"
+                  value={settings.title}
+                  onChange={(e) => set({ title: e.target.value })}
+                  placeholder="Data Structures — Mid-term"
+                  className="w-full rounded border px-2 py-1.5 text-xs outline-none focus:border-[#6264A7]"
+                  style={{ borderColor: COLORS.borderStrong }}
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium" htmlFor="e-subject">
+                    Subject
+                  </label>
+                  {/* A datalist, not a select: the bank's subjects are the
+                      useful suggestions, but a brand-new subject must stay
+                      typeable or the first exam in it is impossible. */}
+                  <input
+                    id="e-subject"
+                    list="known-subjects"
+                    value={settings.subject}
+                    onChange={(e) => set({ subject: e.target.value })}
+                    placeholder="Computer Science"
+                    className="w-full rounded border px-2 py-1.5 text-xs outline-none focus:border-[#6264A7]"
+                    style={{ borderColor: COLORS.borderStrong }}
+                  />
+                  <datalist id="known-subjects">
+                    {subjects.map((s) => (
+                      <option key={s} value={s} />
+                    ))}
+                  </datalist>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium" htmlFor="e-duration">
+                    Duration (min)
+                  </label>
+                  <input
+                    id="e-duration"
+                    type="number"
+                    min={1}
+                    value={settings.duration}
+                    onChange={(e) => set({ duration: e.target.value })}
+                    className="w-full rounded border px-2 py-1.5 text-xs tabular-nums outline-none focus:border-[#6264A7]"
+                    style={{ borderColor: COLORS.borderStrong }}
+                  />
+                </div>
+              </div>
+
+              <label
+                className="flex cursor-pointer items-start gap-2 rounded border px-2.5 py-2"
+                style={{
+                  borderColor: settings.standardPaper ? COLORS.accentBorder : COLORS.border,
+                  backgroundColor: settings.standardPaper ? COLORS.accentSoft : "#FFFFFF",
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={settings.standardPaper}
+                  onChange={(e) => set({ standardPaper: e.target.checked })}
+                  className="mt-0.5 h-3.5 w-3.5 accent-[#6264A7]"
+                />
+                <span>
+                  <span className="block text-[11px] font-medium">Standard paper</span>
+                  <span className="block text-[10px]" style={{ color: COLORS.inkMuted }}>
+                    Exactly {STANDARD_SIZE} in a {STANDARD_MIX.mcq}/{STANDARD_MIX.short_answer}/
+                    {STANDARD_MIX.long_answer} mix, enforced at publish.
+                  </span>
+                </span>
+              </label>
+
+              <label
+                className="flex cursor-pointer items-start gap-2 rounded border px-2.5 py-2"
+                style={{
+                  borderColor: settings.negativeMarking ? COLORS.accentBorder : COLORS.border,
+                  backgroundColor: settings.negativeMarking ? COLORS.accentSoft : "#FFFFFF",
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={settings.negativeMarking}
+                  onChange={(e) => set({ negativeMarking: e.target.checked })}
+                  className="mt-0.5 h-3.5 w-3.5 accent-[#6264A7]"
+                />
+                <span>
+                  <span className="block text-[11px] font-medium">Negative marking</span>
+                  <span className="block text-[10px]" style={{ color: COLORS.inkMuted }}>
+                    Wrong options lose their penalty. Unattempted questions never do.
+                  </span>
+                </span>
+              </label>
+
+              {settings.negativeMarking && (
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium" htmlFor="e-multi">
+                    Multi-select scoring
+                  </label>
+                  <select
+                    id="e-multi"
+                    value={settings.multiSelectScoring}
+                    onChange={(e) => set({ multiSelectScoring: e.target.value })}
+                    className="w-full rounded border px-2 py-1.5 text-xs outline-none focus:border-[#6264A7]"
+                    style={{ borderColor: COLORS.borderStrong }}
+                  >
+                    <option value="all_or_nothing">All or nothing</option>
+                    <option value="partial_credit">Partial credit</option>
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <label className="mb-1 block text-[11px] font-medium" htmlFor="e-threshold">
+                  Flag for review above
+                </label>
+                <input
+                  id="e-threshold"
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={settings.reviewThreshold}
+                  onChange={(e) => set({ reviewThreshold: e.target.value })}
+                  className="w-full rounded border px-2 py-1.5 text-xs tabular-nums outline-none focus:border-[#6264A7]"
+                  style={{ borderColor: COLORS.borderStrong }}
+                />
+              </div>
+
+              <div className="flex gap-2 pt-1">
+                <Button
+                  variant="secondary"
+                  className="flex-1"
+                  onClick={() => onSave({ publish: false })}
+                  disabled={!!busy || paper.length === 0}
+                >
+                  {busy === "saving" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null} Save draft
+                </Button>
+                <Button
+                  variant="primary"
+                  className="flex-1"
+                  onClick={() => setConfirming(true)}
+                  disabled={!!busy || !complete}
+                  title={
+                    complete
+                      ? undefined
+                      : settings.standardPaper && paper.length === STANDARD_SIZE
+                        ? `A standard paper needs at least one ${missingTypes.map((t) => typeMeta(t).label.toLowerCase()).join(" and one ")} question.`
+                        : `The paper is ${paper.length} of ${settings.standardPaper ? STANDARD_SIZE : MINIMUM_SIZE} questions.`
+                  }
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" /> Publish
+                </Button>
+              </div>
+            </div>
+          </>
+        )}
+      </Panel>
+    </div>
   );
 }
 
 // ---------------------------------------------------------------------------
 
-export default function ExamCreationWorkspace({ onCancel, onCreated }) {
-  const [tab, setTab] = useState("bank");
+/**
+ * Rendered inside the examiner dashboard as its "Create exam" tab, so writing
+ * a paper is part of the portal rather than a screen the portal hands you off
+ * to. `embedded` is the default for that reason.
+ */
+export default function ExamCreationWorkspace({ onCreated, onCancel }) {
+  const [mode, setMode] = useState("bank");
   const [settings, setSettings] = useState({
     title: "",
     subject: "",
     duration: 60,
     reviewThreshold: 40,
-    standardPaper: false,
+    standardPaper: true,
     negativeMarking: false,
     multiSelectScoring: "all_or_nothing",
   });
@@ -1008,9 +1278,23 @@ export default function ExamCreationWorkspace({ onCancel, onCreated }) {
   const [activeDraftId, setActiveDraftId] = useState(null);
   const [subjects, setSubjects] = useState([]);
   const [busy, setBusy] = useState(null);
+  const [confirming, setConfirming] = useState(false);
   const [notice, setNotice] = useState(null);
 
-  // Subjects already in the bank, offered as suggestions.
+  /**
+   * What a previous save attempt already wrote to the server.
+   *
+   * Creating a paper is four calls and any of them can fail. Without this, a
+   * failure on question seventeen meant the next attempt re-POSTed the first
+   * sixteen, littering the bank with duplicates every time — and a 409 from
+   * publish left the exam behind as a draft while the retry created a second
+   * one. Both are remembered so a retry resumes instead of starting over.
+   *
+   * A ref, not state: nothing renders it, and it must survive the re-render
+   * that setNotice triggers between attempts.
+   */
+  const written = useRef({ questionIds: new Map(), examId: null });
+
   useEffect(() => {
     let cancelled = false;
     api
@@ -1046,13 +1330,15 @@ export default function ExamCreationWorkspace({ onCancel, onCreated }) {
     const draft = blankDraft(type, settings.subject);
     setPaper((current) => [...current, draft]);
     setActiveDraftId(draft.localId);
-    setTab("write");
+    setMode("write");
   };
 
   const removeItem = (item) =>
     setPaper((current) =>
       current.filter((q) =>
-        item.kind === "bank" ? !(q.kind === "bank" && q.id === item.id) : !(q.kind === "draft" && q.localId === item.localId)
+        item.kind === "bank"
+          ? !(q.kind === "bank" && q.id === item.id)
+          : !(q.kind === "draft" && q.localId === item.localId)
       )
     );
 
@@ -1063,12 +1349,10 @@ export default function ExamCreationWorkspace({ onCancel, onCreated }) {
 
   const save = async ({ publish }) => {
     const problems = validate(settings, paper);
+    if (paper.length === 0) problems.push("Add at least one question.");
     if (problems.length) {
+      setConfirming(false);
       setNotice({ tone: STATUS.critical, text: problems[0], all: problems });
-      return;
-    }
-    if (paper.length === 0) {
-      setNotice({ tone: STATUS.critical, text: "Add at least one question." });
       return;
     }
 
@@ -1076,24 +1360,30 @@ export default function ExamCreationWorkspace({ onCancel, onCreated }) {
     setNotice(null);
 
     try {
-      // Only drafts are created. Bank questions are attached by the id they
-      // already have — re-posting them would duplicate the bank row, which is
-      // exactly the bug that made this screen worth rewriting.
+      // Only drafts are created. Bank questions attach by the id they already
+      // have — re-posting them would duplicate the bank row. Drafts a previous
+      // attempt already created are reused for the same reason.
       const ids = [];
       for (const [index, item] of paper.entries()) {
         if (item.kind === "bank") {
           ids.push(item.id);
           continue;
         }
+        const alreadyWritten = written.current.questionIds.get(item.localId);
+        if (alreadyWritten !== undefined) {
+          ids.push(alreadyWritten);
+          continue;
+        }
         try {
           const created = await api.post("/questions", toQuestionPayload(item, settings.subject.trim()));
+          written.current.questionIds.set(item.localId, created.id);
           ids.push(created.id);
         } catch (error) {
           throw new Error(`Question ${index + 1} was rejected: ${error.message}`);
         }
       }
 
-      const exam = await api.post("/exams", {
+      const examPayload = {
         title: settings.title.trim(),
         subject: settings.subject.trim(),
         duration_minutes: Number(settings.duration),
@@ -1101,7 +1391,17 @@ export default function ExamCreationWorkspace({ onCancel, onCreated }) {
         negative_marking_enabled: settings.negativeMarking,
         multi_select_scoring: settings.multiSelectScoring,
         review_suspicion_threshold: Number(settings.reviewThreshold),
-      });
+      };
+
+      let exam;
+      if (written.current.examId !== null) {
+        // A previous attempt got this far. Update it rather than creating a
+        // second exam with the same questions.
+        exam = await api.put(`/exams/${written.current.examId}`, examPayload);
+      } else {
+        exam = await api.post("/exams", examPayload);
+        written.current.examId = exam.id;
+      }
 
       await api.put(`/exams/${exam.id}/questions`, {
         questions: ids.map((question_id, order_index) => ({ question_id, order_index })),
@@ -1109,145 +1409,121 @@ export default function ExamCreationWorkspace({ onCancel, onCreated }) {
 
       if (publish) await api.post(`/exams/${exam.id}/publish`);
 
+      setConfirming(false);
       setNotice({
         tone: STATUS.good,
         text: publish
           ? `"${exam.title}" is published and visible to students.`
-          : `"${exam.title}" saved as a draft with ${ids.length} question${ids.length === 1 ? "" : "s"}.`,
+          : `"${exam.title}" saved as a draft with ${ids.length} question${ids.length === 1 ? "" : "s"}. Keep editing — saving again updates the same draft.`,
       });
+
+      if (publish) {
+        // Finished work. Reset the bench and forget what was written, so the
+        // next paper starts clean rather than resuming into this exam.
+        written.current = { questionIds: new Map(), examId: null };
+        setPaper([]);
+        setActiveDraftId(null);
+        setSettings((current) => ({ ...current, title: "" }));
+      }
+      // A draft is a checkpoint, not a finish. The paper stays on screen and
+      // written.current keeps the exam id, so the next save updates the same
+      // draft rather than creating a second one — there is no screen for
+      // reopening a draft, so clearing here would strand the work.
       onCreated?.(exam);
     } catch (error) {
-      setNotice({ tone: STATUS.critical, text: error.message });
+      setConfirming(false);
+      // written.current is deliberately kept: the next attempt resumes from
+      // whatever this one managed to create.
+      setNotice({
+        tone: STATUS.critical,
+        text:
+          written.current.examId !== null
+            ? `${error.message} The exam exists as a draft — trying again will update it rather than create a second one.`
+            : error.message,
+      });
     } finally {
       setBusy(null);
     }
   };
 
-  const TABS = [
-    { key: "bank", label: "Question bank", icon: Library },
-    { key: "write", label: "Write a question", icon: Plus },
-    { key: "upload", label: "Document upload", icon: FileUp },
-  ];
-
   return (
-    <div className="min-h-screen" style={{ backgroundColor: COLORS.canvas, color: COLORS.ink }}>
-      <header className="sticky top-0 z-10 border-b bg-white" style={{ borderColor: COLORS.border }}>
-        <div className="mx-auto flex max-w-[1400px] items-center justify-between gap-4 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-2.5">
-            <div
-              className="flex h-8 w-8 items-center justify-center rounded-lg border"
-              style={{ backgroundColor: COLORS.accentSoft, borderColor: COLORS.accentBorder }}
-            >
-              <Settings2 className="h-4 w-4" style={{ color: COLORS.accent }} />
-            </div>
-            <div>
-              <p className="text-sm font-semibold leading-tight">New exam</p>
-              <p className="text-[11px] leading-tight" style={{ color: COLORS.inkMuted }}>
-                Draft · not visible to students
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            <Button variant="secondary" onClick={onCancel} disabled={!!busy}>
-              Cancel
-            </Button>
-            <Button variant="secondary" onClick={() => save({ publish: false })} disabled={!!busy}>
-              {busy === "saving" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null} Save draft
-            </Button>
-            <Button variant="primary" onClick={() => save({ publish: true })} disabled={!!busy}>
-              {busy === "publishing" ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <CheckCircle2 className="h-3.5 w-3.5" />
-              )}
-              Publish exam
-            </Button>
-          </div>
+    <div className="space-y-3">
+      {notice && (
+        <div
+          className="flex items-start gap-2 rounded-lg border px-3 py-2 text-xs"
+          style={{ borderColor: notice.tone.border, backgroundColor: notice.tone.bg, color: notice.tone.text }}
+          role="status"
+        >
+          <span className="flex-1">
+            {notice.text}
+            {notice.all && notice.all.length > 1 && (
+              <ul className="mt-1 list-disc pl-4">
+                {notice.all.slice(1).map((p) => (
+                  <li key={p}>{p}</li>
+                ))}
+              </ul>
+            )}
+          </span>
+          <button onClick={() => setNotice(null)} className="rounded p-0.5" aria-label="Dismiss">
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
+      )}
 
-        <div className="mx-auto max-w-[1400px] px-4 sm:px-6">
-          <nav className="flex gap-1" role="tablist">
-            {TABS.map(({ key, label, icon: Icon }) => (
+      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,380px)]">
+        {/* ---- left: where questions come from ---- */}
+        <div className="space-y-3">
+          <div className="flex items-center gap-1">
+            {[
+              { key: "bank", label: "Question bank", icon: Library },
+              { key: "write", label: "Write a question", icon: Plus },
+              { key: "upload", label: "Document upload", icon: FileUp, soon: true },
+            ].map(({ key, label, icon: Icon, soon }) => (
               <button
                 key={key}
-                role="tab"
-                aria-selected={tab === key}
-                onClick={() => setTab(key)}
-                className="flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors"
+                onClick={() => setMode(key)}
+                className="flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-[11px] font-medium transition-colors"
                 style={{
-                  borderColor: tab === key ? COLORS.accent : "transparent",
-                  color: tab === key ? COLORS.accentDark : COLORS.inkMuted,
+                  borderColor: mode === key ? COLORS.accent : COLORS.borderStrong,
+                  backgroundColor: mode === key ? COLORS.accentSoft : "#FFFFFF",
+                  color: mode === key ? COLORS.accentDark : COLORS.inkMuted,
                 }}
               >
                 <Icon className="h-3.5 w-3.5" aria-hidden="true" />
                 {label}
-                {key === "upload" && (
-                  <Badge tone={{ ...STATUS.neutral, key: "neutral" }} icon={false} className="ml-1">
+                {soon && (
+                  <Badge tone={{ ...STATUS.neutral, key: "neutral" }} icon={false}>
                     soon
                   </Badge>
                 )}
               </button>
             ))}
-          </nav>
-        </div>
-
-        {notice && (
-          <div
-            className="border-t px-4 py-2 text-xs"
-            style={{ borderColor: notice.tone.border, backgroundColor: notice.tone.bg, color: notice.tone.text }}
-            role="status"
-          >
-            <div className="mx-auto flex max-w-[1400px] items-start gap-2">
-              <span className="flex-1">
-                {notice.text}
-                {notice.all && notice.all.length > 1 && (
-                  <ul className="mt-1 list-disc pl-4">
-                    {notice.all.slice(1).map((p) => (
-                      <li key={p}>{p}</li>
-                    ))}
-                  </ul>
-                )}
-              </span>
-              <button onClick={() => setNotice(null)} className="rounded p-0.5" aria-label="Dismiss">
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
+            {onCancel && (
+              <Button variant="ghost" className="ml-auto" onClick={onCancel}>
+                Discard
+              </Button>
+            )}
           </div>
-        )}
-      </header>
 
-      <main className="mx-auto max-w-[1400px] space-y-4 px-4 py-5 sm:px-6">
-        <ExamSettings settings={settings} setSettings={setSettings} subjects={subjects} />
-
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,340px)_minmax(0,1fr)]">
-          <PaperPanel
-            paper={paper}
-            settings={settings}
-            activeKey={activeDraft ? `d${activeDraft.localId}` : null}
-            onSelect={(q) => {
-              if (q.kind === "draft") {
-                setActiveDraftId(q.localId);
-                setTab("write");
-              }
-            }}
-            onRemove={removeItem}
-            onClear={() => {
-              setPaper([]);
-              setActiveDraftId(null);
-            }}
-          />
-
-          {tab === "bank" && (
-            <QuestionBank
-              settings={settings}
-              paper={paper}
-              onAdd={addBank}
-              onBulkAdd={bulkAdd}
-              onNotice={setNotice}
-            />
+          {mode === "bank" && (
+            // aria-hidden + pointer-events while confirming: the summary on the
+            // right describes the paper as it stands, and letting the bank keep
+            // changing it behind the confirmation is how a summary goes stale.
+            <div
+              className={confirming ? "pointer-events-none opacity-50" : undefined}
+              aria-hidden={confirming || undefined}
+            >
+              <QuestionBank
+                settings={settings}
+                paper={paper}
+                onAdd={addBank}
+                onBulkAdd={bulkAdd}
+                onNotice={setNotice}
+              />
+            </div>
           )}
 
-          {tab === "write" && (
+          {mode === "write" && (
             <QuestionEditor
               draft={activeDraft}
               onPatch={patchDraft}
@@ -1259,7 +1535,7 @@ export default function ExamCreationWorkspace({ onCancel, onCreated }) {
             />
           )}
 
-          {tab === "upload" && (
+          {mode === "upload" && (
             <Panel title="Document upload">
               <div
                 className="flex flex-col items-center justify-center rounded-lg border-2 border-dashed px-4 py-10 text-center"
@@ -1271,14 +1547,35 @@ export default function ExamCreationWorkspace({ onCancel, onCreated }) {
                   The parser that turns a question paper into structured questions has not been built.
                   Until it is, reuse questions from the bank or write them here.
                 </p>
-                <Button variant="secondary" className="mt-3" onClick={() => setTab("bank")}>
+                <Button variant="secondary" className="mt-3" onClick={() => setMode("bank")}>
                   <Library className="h-3.5 w-3.5" /> Browse the bank
                 </Button>
               </div>
             </Panel>
           )}
         </div>
-      </main>
+
+        {/* ---- right: the sticky builder ---- */}
+        <ExamBuilderPanel
+          settings={settings}
+          setSettings={setSettings}
+          paper={paper}
+          subjects={subjects}
+          onRemove={removeItem}
+          onClear={() => {
+            setPaper([]);
+            setActiveDraftId(null);
+          }}
+          onSelectDraft={(q) => {
+            setActiveDraftId(q.localId);
+            setMode("write");
+          }}
+          busy={busy}
+          confirming={confirming}
+          setConfirming={setConfirming}
+          onSave={save}
+        />
+      </div>
     </div>
   );
 }

@@ -25,6 +25,7 @@ import {
   LayoutDashboard,
   LogOut,
   Loader2,
+  PenSquare,
   Plus,
   Radio,
   Rocket,
@@ -48,6 +49,7 @@ import {
   ScorePill,
   StatTile,
 } from "../ui/primitives";
+import ExamCreationWorkspace from "../builder/ExamCreationWorkspace";
 import GradingDrawer from "./GradingDrawer";
 
 /**
@@ -102,6 +104,7 @@ function bucketResults(results) {
 const TABS = [
   { key: "overview", label: "Overview", icon: LayoutDashboard },
   { key: "exams", label: "Exams", icon: BookOpen },
+  { key: "create", label: "Create exam", icon: PenSquare },
   { key: "publish", label: "Publish", icon: Rocket },
   { key: "queue", label: "Grading queue", icon: ClipboardList },
 ];
@@ -724,7 +727,6 @@ function QueueTab({ queue, onOpenAnswer, onBulkAccept }) {
 export default function ExaminerWorkspace({
   user,
   onLogout,
-  onCreateExam,
   initialTab = "overview",
   initialAnswerId = null,
   data = null,
@@ -860,6 +862,11 @@ export default function ExaminerWorkspace({
   const loading = overview.loading || queue.loading || results.loading || exams.loading;
   const failure = overview.error || queue.error || results.error || exams.error;
 
+  // True only until the first successful load. A refresh after marking must
+  // not replace the page with a spinner: that unmounts the tab the examiner is
+  // working in and silently discards its filter and selection.
+  const firstLoad = loading && !overview.data && !queue.data;
+
   return (
     <div className="min-h-screen" style={{ backgroundColor: COLORS.canvas, color: COLORS.ink }}>
       <header className="sticky top-0 z-10 border-b bg-white" style={{ borderColor: COLORS.border }}>
@@ -940,10 +947,39 @@ export default function ExaminerWorkspace({
       </header>
 
       <main className="mx-auto max-w-[1280px] px-4 py-5 sm:px-6">
+        {/*
+          The Create exam tab is rendered unconditionally and hidden with CSS
+          rather than being mounted and unmounted with the tab.
+          A half-assembled paper is real work — nineteen questions picked out
+          of a bank — and it lives in this component's state. Unmounting it to
+          glance at the grading queue would throw that away, and publishing
+          reloads the dashboard data, which used to swap this whole region for
+          the spinner below and reset the builder before its own success
+          message could render.
+
+          It also sits outside the loading/failure gate: it reads the question
+          bank directly and does not depend on the dashboard queries, so a slow
+          overview query should not blank the screen an examiner is typing into.
+        */}
+        <div hidden={tab !== "create"}>
+          <ExamCreationWorkspace
+            onCreated={() => {
+              // A new exam changes the exam list, the publish queue and the
+              // overview counts, so refresh what the other tabs read.
+              exams.reload();
+              overview.reload();
+            }}
+          />
+        </div>
+
         {failure ? (
-          <Failed message={failure} onRetry={refreshAfterMarking} />
-        ) : loading ? (
-          <Loading label="Loading your dashboard…" />
+          <div hidden={tab === "create"}>
+            <Failed message={failure} onRetry={refreshAfterMarking} />
+          </div>
+        ) : firstLoad ? (
+          <div hidden={tab === "create"}>
+            <Loading label="Loading your dashboard…" />
+          </div>
         ) : (
           <>
             {tab === "overview" && (
@@ -957,7 +993,7 @@ export default function ExaminerWorkspace({
                 onPublish={publish}
               />
             )}
-            {tab === "exams" && <ExamsTab exams={examItems} onCreate={onCreateExam} />}
+            {tab === "exams" && <ExamsTab exams={examItems} onCreate={() => setTab("create")} />}
             {tab === "publish" && (
               <PublishTab
                 exams={examItems}
