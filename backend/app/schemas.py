@@ -693,6 +693,14 @@ class ProctorStatusOut(BaseModel):
     seconds_remaining: int
     status: SessionStatus
     connection_accepted: bool = True
+
+    # Violations counted from the persisted event log, so a reconnect cannot
+    # reset them. `violations` of `max_violations` have been used; when they
+    # are equal the sitting has been ended.
+    violations: int = 0
+    max_violations: int = 3
+    terminated: bool = False
+
     warnings_issued: int = 0
     max_warnings: int = 3
     message: Optional[str] = None

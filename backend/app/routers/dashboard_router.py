@@ -158,7 +158,17 @@ def examiner_exam_list(
             models.ExamSession.exam_id,
             func.count(models.ExamSession.id),
             func.sum(case((models.ExamSession.status == models.SessionStatus.in_progress, 1), else_=0)),
-            func.sum(case((models.ExamSession.status == models.SessionStatus.submitted, 1), else_=0)),
+            func.sum(
+                case(
+                    (
+                        models.ExamSession.status.in_(
+                            (models.SessionStatus.submitted, models.SessionStatus.terminated)
+                        ),
+                        1,
+                    ),
+                    else_=0,
+                )
+            ),
             func.sum(case((models.ExamSession.suspicion_score >= FLAGGED_THRESHOLD, 1), else_=0)),
         )
         .filter(models.ExamSession.exam_id.in_(exam_ids))

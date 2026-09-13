@@ -38,6 +38,7 @@ import {
   Maximize,
   ScanFace,
   Send,
+  ShieldAlert,
   ShieldCheck,
   Upload,
   Users,
@@ -358,6 +359,8 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
         // is opened. Everything else — face presence, gaze, connection — comes
         // from the hook, so the indicators still animate.
         suspicionScore: PROCTOR_STATUS.suspicion_score,
+        violations: PROCTOR_STATUS.violations,
+        maxViolations: PROCTOR_STATUS.max_violations,
         warningsIssued: PROCTOR_STATUS.warnings_issued,
         maxWarnings: PROCTOR_STATUS.max_warnings,
         message: PROCTOR_STATUS.message,
@@ -595,17 +598,27 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
         {showWarning && (
           <div
             className="flex items-center gap-2 border-t px-4 py-2 text-xs"
-            style={{
-              borderColor: STATUS.warning.border,
-              backgroundColor: STATUS.warning.bg,
-              color: STATUS.warning.text,
-            }}
+            style={
+              // The last warning before the exam ends is not the same kind of
+              // message as the first, and must not look like it.
+              liveStatus.violations >= liveStatus.maxViolations - 1
+                ? {
+                    borderColor: STATUS.critical.border,
+                    backgroundColor: STATUS.critical.bg,
+                    color: STATUS.critical.text,
+                  }
+                : {
+                    borderColor: STATUS.warning.border,
+                    backgroundColor: STATUS.warning.bg,
+                    color: STATUS.warning.text,
+                  }
+            }
             role="alert"
           >
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span className="flex-1">{liveStatus.message}</span>
-            <span className="tabular-nums">
-              Warning {liveStatus.warningsIssued} of {liveStatus.maxWarnings}
+            <span className="shrink-0 tabular-nums font-medium">
+              {liveStatus.violations} of {liveStatus.maxViolations} violations
             </span>
             <button onClick={() => setDismissedWarning(true)} className="rounded p-0.5" aria-label="Dismiss warning">
               <X className="h-3.5 w-3.5" />
@@ -774,6 +787,28 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
                 )}
               </Button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Ended by proctoring. Blocking and final: the server has already
+          finalised and marked the paper, so there is nothing left to do here
+          and nothing the candidate could still save. */}
+      {liveStatus.terminated && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4">
+          <div className="max-w-md rounded-lg bg-white p-6 text-center">
+            <ShieldAlert className="mx-auto h-9 w-9" style={{ color: STATUS.critical.text }} aria-hidden="true" />
+            <h2 className="mt-3 text-sm font-semibold">Your exam has been submitted</h2>
+            <p className="mt-1.5 text-xs leading-relaxed" style={{ color: COLORS.inkMuted }}>
+              {liveStatus.terminationMessage ||
+                `This sitting was ended automatically after ${liveStatus.maxViolations} proctoring violations. Your answers have been saved and will be marked.`}
+            </p>
+            <p className="mt-2 text-[11px]" style={{ color: COLORS.inkFaint }}>
+              An examiner will review the proctoring log alongside your paper.
+            </p>
+            <Button variant="primary" className="mt-4" onClick={onExit}>
+              Back to my exams
+            </Button>
           </div>
         </div>
       )}

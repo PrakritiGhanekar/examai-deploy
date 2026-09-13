@@ -372,7 +372,14 @@ def list_results(
             joinedload(models.ExamSession.exam),
             joinedload(models.ExamSession.result),
         )
-        .filter(models.ExamSession.status == models.SessionStatus.submitted)
+        # Terminated counts as finished. A sitting the proctoring engine
+        # ended has been marked and has a result, and is the one an examiner
+        # most needs to see — excluding it hid exactly the flagged papers.
+        .filter(
+            models.ExamSession.status.in_(
+                (models.SessionStatus.submitted, models.SessionStatus.terminated)
+            )
+        )
     )
 
     if exam_id is not None:

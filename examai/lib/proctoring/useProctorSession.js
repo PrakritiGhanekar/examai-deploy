@@ -115,6 +115,10 @@ export function useProctorSession({ examId, enabled = true, demo = false }) {
     faceCount: 1,
     gazeOnScreen: true,
     suspicionScore: 0,
+    violations: 0,
+    maxViolations: 3,
+    terminated: false,
+    terminationMessage: null,
     warningsIssued: 0,
     maxWarnings: 3,
     message: null,
@@ -325,11 +329,27 @@ export function useProctorSession({ examId, enabled = true, demo = false }) {
         setStatus((s) => ({ ...s, displaced: true, connected: false, message: frame.message }));
         return;
       }
+      if (frame.type === "terminated") {
+        // The server has already finalised and marked the paper; there is
+        // nothing for the client to submit and nothing left to save.
+        setStatus((s) => ({
+          ...s,
+          connected: false,
+          terminated: true,
+          terminationMessage: frame.message,
+          violations: frame.violations ?? s.violations,
+          maxViolations: frame.max_violations ?? s.maxViolations,
+        }));
+        return;
+      }
       if (frame.type === "ready" || frame.type === "status") {
         setStatus((s) => ({
           ...s,
           connected: true,
           suspicionScore: frame.suspicion_score ?? s.suspicionScore,
+          violations: frame.violations ?? s.violations,
+          maxViolations: frame.max_violations ?? s.maxViolations,
+          terminated: frame.terminated ?? s.terminated,
           warningsIssued: frame.warnings_issued ?? s.warningsIssued,
           maxWarnings: frame.max_warnings ?? s.maxWarnings,
           message: frame.message ?? null,
