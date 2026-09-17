@@ -1,10 +1,9 @@
 "use client";
 
-import { Suspense, useState } from "react";
+import { Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 
 import ExaminerWorkspace from "../../../components/examiner/ExaminerWorkspace";
-import ExamCreationWorkspace from "../../../components/builder/ExamCreationWorkspace";
 import {
   DEMO_EXAMINER,
   EXAMINER_OVERVIEW,
@@ -20,8 +19,13 @@ import {
  * that `data` is supplied here, which short-circuits every fetch. That is why
  * this page works with the backend stopped.
  *
- * ?tab=queue and ?answer=9041 address the tab and the review drawer, so each
- * state has a URL and can be captured without a click.
+ * ?tab=queue, ?tab=create, ?tab=publish and ?answer=9041 address a tab and the
+ * review drawer, so each state has a URL and can be captured without a click.
+ *
+ * The Create exam tab is the exception: it reads the live question bank, so on
+ * this route it shows its empty state rather than mock rows. Creating an exam
+ * is a write, and a demo page that pretends to write is worse than one that
+ * plainly cannot.
  */
 const DEMO_DATA = {
   overview: EXAMINER_OVERVIEW,
@@ -34,15 +38,11 @@ const DEMO_DATA = {
 
 function ExaminerDemo() {
   const params = useSearchParams();
-  const [creating, setCreating] = useState(false);
 
-  return creating ? (
-    <ExamCreationWorkspace onCancel={() => setCreating(false)} />
-  ) : (
+  return (
     <ExaminerWorkspace
       user={DEMO_EXAMINER}
       data={DEMO_DATA}
-      onCreateExam={() => setCreating(true)}
       initialTab={params.get("tab") || "overview"}
       initialAnswerId={params.get("answer")}
     />

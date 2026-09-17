@@ -303,6 +303,39 @@ def ingest_beat(
     return events
 
 
+def violation_limit(exam: models.Exam) -> int:
+    """
+    How many violations a sitting gets before it is ended.
+
+    Reuses the exam's max_tab_switch_warnings so the limit stays configurable
+    per exam. With the default of 3 a candidate is warned twice and the third
+    violation ends the paper.
+    """
+    return max(1, exam.max_tab_switch_warnings or 3)
+
+
+def enforce_violation_limit(
+    db: Session, session: models.ExamSession, exam: models.Exam
+) -> bool:
+    """
+    End the sitting if it has used up its violations. Returns whether it did.
+
+    The paper is still marked. A detector deciding someone gets no mark at all
+    is a punishment no person reviewed; ending the sitting and flagging it for
+    an examiner is the part a machine can justify.
+    """
+    if session.status in (models.SessionStatus.submitted, models.SessionStatus.terminated):
+        return False
+    if proctoring.violation_count(db, session) < violation_limit(exam):
+        return False
+
+    from ..submission import finalise_session
+
+    logger.info("Session %s hit the violation limit; ending the sitting.", session.id)
+    finalise_session(db, session, auto=True, terminate=True)
+    return True
+
+
 def _status_payload(
     db: Session,
     session: models.ExamSession,
@@ -319,6 +352,8 @@ def _status_payload(
         else max(0, int((deadline - utcnow()).total_seconds()))
     )
     breakdown = proctoring.session_breakdown(db, session)
+    used = proctoring.violation_count(db, session)
+    limit = violation_limit(exam)
 
     return schemas.ProctorStatusOut(
         session_id=session.id,
@@ -327,8 +362,11 @@ def _status_payload(
         event_count=breakdown.event_count,
         seconds_remaining=remaining,
         status=session.status,
-        warnings_issued=state.warnings_issued,
-        max_warnings=exam.max_tab_switch_warnings or 3,
+        violations=used,
+        max_violations=limit,
+        terminated=session.status == models.SessionStatus.terminated,
+        warnings_issued=used,
+        max_warnings=limit,
         message=message,
     ).model_dump(mode="json")
 
@@ -421,14 +459,40 @@ async def proctor_socket(websocket: WebSocket, exam_id: int):
                 continue
 
             events = ingest_beat(db, session, exam, beat, state)
-            warning = None
-            if state.warnings_issued > (exam.max_tab_switch_warnings or 3):
-                warning = (
-                    "You have left the exam window more times than this exam allows. "
-                    "This sitting has been flagged for examiner review."
+
+            if enforce_violation_limit(db, session, exam):
+                await websocket.send_json(
+                    {
+                        "type": "terminated",
+                        "message": (
+                            "Your exam has been submitted automatically after "
+                            f"{violation_limit(exam)} proctoring violations. "
+                            "Your answers have been saved and will be marked."
+                        ),
+                        **_status_payload(db, session, exam, state),
+                    }
                 )
-            elif events:
-                warning = events[-1].detail
+                await websocket.close(code=status.WS_1000_NORMAL_CLOSURE)
+                return
+
+            warning = None
+            if events:
+                used = proctoring.violation_count(db, session)
+                limit = violation_limit(exam)
+                remaining_violations = limit - used
+                if remaining_violations == 1:
+                    # The last warning has to say what happens next, or it is
+                    # just another notice the candidate learns to dismiss.
+                    warning = (
+                        f"{events[-1].detail} This is your final warning — "
+                        "the next violation will submit your exam automatically."
+                    )
+                elif remaining_violations > 1:
+                    warning = (
+                        f"{events[-1].detail} Warning {used} of {limit - 1}."
+                    )
+                else:
+                    warning = events[-1].detail
 
             await websocket.send_json(
                 {"type": "status", **_status_payload(db, session, exam, state, warning)}
@@ -483,6 +547,12 @@ def post_proctor_event(
         detail=payload.detail,
         signal_data=payload.signal_data,
     )
+
+    # The same limit applies here. Without it, a client that could not open a
+    # websocket would get unlimited violations, which makes the fallback the
+    # path worth choosing.
+    enforce_violation_limit(db, session, exam)
+
     breakdown = proctoring.session_breakdown(db, session)
 
     from ..scheduler import deadline_for
@@ -494,6 +564,9 @@ def post_proctor_event(
         else max(0, int((deadline - utcnow()).total_seconds()))
     )
 
+    used = proctoring.violation_count(db, session)
+    limit = violation_limit(exam)
+
     return schemas.ProctorStatusOut(
         session_id=session.id,
         suspicion_score=breakdown.total,
@@ -501,7 +574,11 @@ def post_proctor_event(
         event_count=breakdown.event_count,
         seconds_remaining=remaining,
         status=session.status,
-        max_warnings=exam.max_tab_switch_warnings or 3,
+        violations=used,
+        max_violations=limit,
+        terminated=session.status == models.SessionStatus.terminated,
+        warnings_issued=used,
+        max_warnings=limit,
     )
 
 

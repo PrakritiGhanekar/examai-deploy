@@ -77,10 +77,38 @@ def test_standard_paper_defaults_to_off(client, admin_headers):
     assert res.json()["standard_paper"] is False
 
 
-def test_a_non_standard_exam_publishes_with_any_number_of_questions(client, admin_headers):
+def test_a_non_standard_exam_is_still_held_to_the_platform_minimum(client, admin_headers):
+    """
+    Opting out of the standard shape opts out of the type mix and the
+    exactly-twenty rule — not out of the floor every published exam meets.
+
+    This test previously asserted the opposite (any number of questions was
+    publishable). The platform minimum changed that: `standard_paper` is now
+    about the *shape* of a paper, not about whether length is checked at all.
+    """
     exam = make_exam(client, admin_headers).json()
-    attach(client, admin_headers, exam["id"], make_bank(client, admin_headers, mcq=1, short_answer=0, long_answer=0))
-    assert client.post(f"/exams/{exam['id']}/publish", headers=admin_headers).status_code == 200
+    attach(client, admin_headers, exam["id"],
+           make_bank(client, admin_headers, mcq=1, short_answer=0, long_answer=0))
+
+    res = client.post(f"/exams/{exam['id']}/publish", headers=admin_headers)
+
+    assert res.status_code == 409
+    assert "minimum for a published exam is 20" in res.json()["detail"]
+
+
+def test_a_non_standard_exam_of_twenty_publishes_without_the_type_mix(client, admin_headers):
+    """
+    The distinction that makes the two rules worth keeping apart: twenty MCQs
+    and nothing else is a legitimate non-standard paper, and would be refused
+    if standard_paper were set.
+    """
+    exam = make_exam(client, admin_headers).json()
+    attach(client, admin_headers, exam["id"],
+           make_bank(client, admin_headers, mcq=20, short_answer=0, long_answer=0))
+
+    res = client.post(f"/exams/{exam['id']}/publish", headers=admin_headers)
+
+    assert res.status_code == 200, res.text
 
 
 # ---------------------------------------------------------------------------

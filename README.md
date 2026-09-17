@@ -1,64 +1,190 @@
 # ExamAI
 
-An online examination platform with AI-assisted grading and browser-based proctoring.
-The authoritative specification is `document.docx` (8 weeks, 4 modules).
+An online examination platform with AI-assisted marking and browser-based
+proctoring. FastAPI and SQLAlchemy on the back, Next.js and Tailwind on the
+front.
+
+Three portals: an **admin** who issues registration codes, an **examiner** who
+builds papers and marks them, and a **student** who sits them.
+
+---
+
+## Quickstart
+
+```bash
+git clone https://github.com/dhruvh6/examai.git
+cd examai
+./setup.sh
+```
+
+That creates the backend virtualenv, applies the migrations, seeds the demo
+accounts and the 240-question bank, and installs the frontend packages. Then,
+in two terminals:
+
+```bash
+cd backend && .venv/bin/python -m uvicorn app.main:app --reload --port 8000
+cd examai  && npm run dev
+```
+
+Open <http://localhost:3000>.
+
+| Role     | Email                | Password      |
+| -------- | -------------------- | ------------- |
+| Admin    | `admin@examai.io`    | `admin123`    |
+| Examiner | `examiner@examai.io` | `examiner123` |
+| Student  | `student@examai.io`  | `student123`  |
+
+`./setup.sh --reset` rebuilds the database from scratch. Without it, setup
+leaves an existing question bank alone, because the usual reason to run it
+twice is that something failed halfway.
+
+Requires Python 3.10+ and Node 20+. Nothing else — no database server, no API
+keys. SQLite and an offline grader are the defaults.
+
+**Before anyone else can reach this, set `JWT_SECRET_KEY`.** The default is a
+literal `dev-only-secret-change-me`, so anyone who has read this repository can
+mint a token for any user. See `backend/.env.example`.
+
+---
+
+## Seeing it work
+
+The screens render from fixture data at `/demo`, with no login and no backend
+running — useful for a look around, or for screenshots:
+
+| Route                 | Shows                                                    |
+| --------------------- | -------------------------------------------------------- |
+| `/demo/examiner`      | dashboard, exam list, grading queue, publish queue        |
+| `/demo/exam-builder`  | question bank and the sticky exam builder                 |
+| `/demo/student`       | student dashboard and the pre-exam camera check           |
+| `/demo/exam`          | the locked proctored attempt view                         |
+
+`?tab=` and `?answer=` address a tab and the grading drawer directly.
+`/demo/exam?live=1` runs the real camera path instead of the placeholder.
+
+---
+
+## What it does
+
+**Sitting an exam.** Admission issues a short-lived token bound to one student
+and one exam. Fetching the paper starts the clock server-side; the countdown on
+screen is anchored to the server's number on every save, so a tampered client
+clock changes what the candidate sees and nothing the server will accept.
+Answers save per question as they are given. An APScheduler job hands the paper
+in when time runs out, with a sweep every minute so a process restart
+mid-exam does not strand in-flight papers.
+
+**Marking.** Option questions are settled against the key the moment the paper
+is submitted, with negative marking and configurable partial credit. Written
+answers go to an LLM, which returns a suggested score, a justification, and an
+itemised list of the key concepts it found and missed. Handwritten uploads are
+transcribed by OCR and shown beside the original image.
+
+*An AI score is never a mark.* `final_score` is only ever written by an
+examiner, publication is refused while any answer is still a suggestion, and
+the student-facing response has no `ai_score` field at all — so the model's
+opinion cannot reach a candidate however the rows are loaded.
+
+**Proctoring.** MediaPipe runs in the browser at camera framerate; only
+ten-second summaries leave the device — face count, gaze duration, tab-hidden
+time. No video is uploaded. The server owns every threshold and the 0–100
+suspicion score, because the client runs on the machine of the person being
+invigilated. Repeated instances of one signal decay in weight, so a flapping
+detector cannot bury the candidate who genuinely left the room. Two violations
+warn; the third submits the paper automatically and marks it.
+
+---
 
 ## Layout
 
-| Path       | Stack                              | Purpose                                              |
-| ---------- | ---------------------------------- | ---------------------------------------------------- |
-| `backend/` | FastAPI, SQLAlchemy, Alembic       | REST API, auth, question bank, exams, paper generation |
-| `examai/`  | Next.js (App Router), React        | Admin, examiner and student dashboards                |
+```
+backend/
+  app/
+    main.py                  app, auth routes, router wiring, scheduler lifespan
+    models.py  schemas.py    SQLAlchemy tables and Pydantic contracts
+    scoring.py               objective auto-evaluation and negative marking
+    llm_grading.py           LLM suggestions behind a provider interface
+    ocr.py  images.py        handwriting transcription, uploads, thumbnails
+    proctoring.py            telemetry to suspicion score
+    submission.py            the one path both manual and auto submit take
+    scheduler.py             auto-submission jobs and the restart sweep
+    paper.py                 per-student paper generation
+    routers/                 exams, attempt, proctoring, grading, dashboards
+    seed_question_bank.py    the 240-question bank
+  alembic/versions/          migrations — the schema's source of truth
+  tests/                     365 tests
 
-## Running the backend
-
-```bash
-cd backend
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-alembic upgrade head
-python -m app.seed          # demo admin / examiner / student accounts
-uvicorn app.main:app --reload
+examai/
+  app/                       routes; /api/* proxies the backend
+  components/                examiner, builder, student, proctored, ui
+  lib/                       api client, design tokens, proctoring hook
 ```
 
-The API listens on `http://localhost:8000`; interactive docs at `/docs`.
-
-## Running the frontend
-
-```bash
-cd examai
-npm install
-npm run dev
-```
-
-The app listens on `http://localhost:3000` and reads the API location from
-`NEXT_PUBLIC_API_BASE_URL` in `.env.local`.
+---
 
 ## Configuration
 
-All settings are environment variables with development-only defaults:
+Everything has a working default; copy `backend/.env.example` to
+`backend/.env` to change any of it.
 
-| Variable                    | Default                     | Notes                                  |
-| --------------------------- | --------------------------- | -------------------------------------- |
-| `DATABASE_URL`              | `sqlite:///./examai.db`     | Any SQLAlchemy URL; Postgres supported |
-| `JWT_SECRET_KEY`            | `dev-only-secret-change-me` | Must be overridden outside development |
-| `EXAM_TOKEN_EXPIRE_MINUTES` | `15`                        | Lifetime of exam-scoped access tokens  |
+| Variable                   | Default                     | Effect                                               |
+| -------------------------- | --------------------------- | ---------------------------------------------------- |
+| `JWT_SECRET_KEY`           | a known dev string          | signs login and exam tokens — **change it**           |
+| `DATABASE_URL`             | `sqlite:///./examai.db`     | PostgreSQL works; the suite runs against both         |
+| `LLM_GRADER`               | `heuristic`                 | `openai` sends answers to OpenAI                      |
+| `OCR_ENGINE`               | `stub`                      | `tesseract` local, `google_vision` hosted             |
+| `EXAMAI_DISABLE_SCHEDULER` | unset                       | `1` stops the auto-submit jobs                        |
+| `API_BASE_URL` (frontend)  | `http://localhost:8000`     | where the Next server proxies to                      |
+
+---
 
 ## Tests
 
 ```bash
-cd backend && source .venv/bin/activate && pytest
+cd backend && .venv/bin/python -m pytest -q
 ```
 
-## Database migrations
-
-Schema changes go through Alembic — never edit tables by hand:
+365 tests, about three and a half minutes on SQLite. To run the same suite
+against PostgreSQL — which is what catches dialect divergence:
 
 ```bash
-cd backend
-alembic revision --autogenerate -m "describe the change"
-alembic upgrade head
+TEST_DATABASE_URL=postgresql+psycopg://examai:examai_dev_password@localhost:5432/examai_test \
+  .venv/bin/python -m pytest -q
 ```
 
-The SQLite database file is intentionally untracked; recreate it with
-`alembic upgrade head` followed by `python -m app.seed`.
+Frontend lint:
+
+```bash
+cd examai && npx eslint components lib app
+```
+
+---
+
+## Migrations
+
+The schema belongs to Alembic, not to `create_all()`. After pulling changes:
+
+```bash
+cd backend && .venv/bin/python -m alembic upgrade head
+```
+
+After editing `models.py`:
+
+```bash
+.venv/bin/python -m alembic revision --autogenerate -m "what changed"
+```
+
+Read what it generated before applying it — autogenerate does not notice
+renames, and it does not write the data migration a rename needs.
+
+---
+
+## A note on scope
+
+Webcam frames and facial landmarks are biometric data under India's DPDP Act.
+Consent is recorded per sitting and proctoring refuses to start without it, but
+the retention and consent design has not been reviewed. Get that sign-off
+before pointing this at real candidates.
+
+Importing questions from PDF or DOCX is **not built** — the tab says so rather
+than pretending. Questions come from the bank or are written in the builder.

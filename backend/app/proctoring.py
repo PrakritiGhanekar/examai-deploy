@@ -56,6 +56,37 @@ PER_TYPE_CAP = 35.0
 
 MAX_SUSPICION = 100
 
+# Signals that count towards ending a sitting.
+#
+# Deliberately narrow: these are the two an invigilator in a room would act on
+# — someone else in shot, and leaving the exam window — and both are
+# unambiguous. Gaze drift is excluded on purpose. It is the weakest signal in
+# the set, people look away to think, and a detector running on a laptop
+# webcam under a desk lamp is not accurate enough to end someone's exam on.
+VIOLATION_TYPES = (
+    models.ProctorEventType.multiple_faces,
+    models.ProctorEventType.tab_switch,
+)
+
+
+def violation_count(db: Session, session: models.ExamSession) -> int:
+    """
+    How many ending-relevant violations this sitting has recorded.
+
+    Counted from the persisted events rather than from a per-connection
+    counter, so closing the tab and reconnecting does not reset the tally —
+    which would otherwise be the obvious way to get unlimited warnings.
+    """
+    return (
+        db.query(models.ProctorEvent)
+        .filter(
+            models.ProctorEvent.session_id == session.id,
+            models.ProctorEvent.event_type.in_(VIOLATION_TYPES),
+        )
+        .count()
+    )
+
+
 # A sitting with no heartbeat for this long is treated as disconnected. Three
 # missed 10s beats, which tolerates a brief wifi drop without crying foul.
 HEARTBEAT_TIMEOUT = timedelta(seconds=35)

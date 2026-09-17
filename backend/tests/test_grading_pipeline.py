@@ -354,3 +354,24 @@ def test_marks_cannot_be_changed_on_a_published_result(client, db_session, marke
     )
     assert res.status_code == 409
     assert "Unpublish" in res.json()["detail"]
+
+
+def test_a_terminated_sitting_appears_in_the_results_list(
+    client, db_session, marked_sitting, examiner_headers
+):
+    """
+    A sitting the proctoring engine ended is finished, marked, and the one an
+    examiner most needs to look at. Filtering the results list to `submitted`
+    alone hid exactly the flagged papers.
+    """
+    from app.submission import finalise_session
+
+    session = marked_sitting["session"]
+    finalise_session(db_session, session, auto=True, terminate=True)
+    assert session.status == models.SessionStatus.terminated
+
+    res = client.get("/grading/results", headers=examiner_headers)
+
+    assert res.status_code == 200, res.text
+    ids = [r["session_id"] for r in res.json()["items"]]
+    assert session.id in ids

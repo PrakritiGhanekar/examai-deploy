@@ -48,20 +48,33 @@ async function request(path, { method = "GET", body } = {}) {
     payload = { detail: text };
   }
 
-  if (!res.ok) {
-    // FastAPI puts the human-readable reason in `detail`, and those messages
-    // are written to be shown as-is — "1 answer(s) still awaiting examiner
-    // review" is more use to an examiner than "Conflict".
-    const detail =
-      typeof payload?.detail === "string"
-        ? payload.detail
-        : Array.isArray(payload?.detail)
-          ? payload.detail[0]?.msg || "That request was rejected."
-          : `Request failed (${res.status}).`;
-    throw new ApiError(detail, res.status);
-  }
+  if (!res.ok) throw new ApiError(errorDetail(payload, `Request failed (${res.status}).`), res.status);
 
   return payload;
+}
+
+/**
+ * Turn a FastAPI error body into something a person can read.
+ *
+ * `detail` is a plain string for the errors this app raises deliberately, and
+ * those are written to be shown as-is — "1 answer(s) still awaiting examiner
+ * review" is more use than "Conflict". But a validation failure returns
+ * `detail` as an ARRAY of objects, and handing that to React as a child
+ * either renders blank or throws. Mid-exam that would take the whole attempt
+ * screen down over a malformed request, so every error path flattens through
+ * here rather than trusting the shape.
+ */
+export function errorDetail(payload, fallback = "That request was rejected.") {
+  const detail = payload?.detail;
+  if (typeof detail === "string" && detail.trim()) return detail;
+  if (Array.isArray(detail)) {
+    const messages = detail
+      .map((d) => (typeof d === "string" ? d : d?.msg))
+      .filter(Boolean);
+    if (messages.length) return messages.join(" ");
+  }
+  if (detail && typeof detail === "object" && typeof detail.msg === "string") return detail.msg;
+  return fallback;
 }
 
 export const api = {
@@ -77,7 +90,7 @@ export const api = {
  * `fallback` short-circuits the fetch entirely, which is what makes the demo
  * routes work offline. `reload` re-runs it, for after a mutation.
  */
-export function useApiData(path, { fallback = null, enabled = true } = {}) {
+export function useApiData(path, { fallback = null, enabled = true, pollMs = 0 } = {}) {
   const isDemo = fallback !== null;
   const [state, setState] = useState(() =>
     isDemo
@@ -114,6 +127,50 @@ export function useApiData(path, { fallback = null, enabled = true } = {}) {
       cancelled = true;
     };
   }, [path, isDemo, enabled]);
+
+  /**
+   * Background polling, off unless a caller asks for it.
+   *
+   * Two things it deliberately does NOT do. It never sets loading, so a
+   * refresh cannot flash a spinner over a page someone is reading. And it
+   * keeps the last good data when a poll fails, because a momentary network
+   * blip should not blank a dashboard that was fine a second ago — the next
+   * poll will either recover or the user will act on stale data that is only
+   * seconds old.
+   *
+   * It also pauses while the tab is hidden and refetches on the way back, so
+   * a laptop left open overnight is not making a request a minute all night,
+   * and someone returning to the tab sees current data rather than yesterday's.
+   */
+  useEffect(() => {
+    if (isDemo || !enabled || !pollMs) return undefined;
+    let cancelled = false;
+
+    const refresh = () => {
+      if (cancelled || document.hidden) return;
+      api
+        .get(path)
+        .then((data) => {
+          if (!cancelled) setState({ data, loading: false, error: null });
+        })
+        .catch(() => {
+          // Keep what is on screen; the next poll decides.
+        });
+    };
+
+    const onVisible = () => {
+      if (!document.hidden) refresh();
+    };
+
+    const timer = setInterval(refresh, pollMs);
+    document.addEventListener("visibilitychange", onVisible);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [path, isDemo, enabled, pollMs]);
 
   return { ...state, reload: load };
 }

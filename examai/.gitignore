@@ -32,6 +32,10 @@ yarn-error.log*
 
 # env files (can opt-in for committing if needed)
 .env*
+# ...except the template, which documents the settings and holds no secrets.
+# Without this the example is silently ignored and a clone gets no hint that
+# API_BASE_URL exists.
+!.env.example
 
 # vercel
 .vercel

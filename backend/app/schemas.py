@@ -185,6 +185,15 @@ def validate_exam_window(start, end, duration_minutes) -> None:
             )
 
 
+# Every exam must carry at least this many questions before it can be
+# published. It is a floor on all exams, distinct from the standard-paper
+# shape below, which is an opt-in rule for exactly STANDARD_PAPER_SIZE
+# questions in a fixed type mix. The two numbers happen to coincide today;
+# they are separate constants because they answer different questions —
+# "is this paper long enough to publish" and "is this the house standard
+# paper" — and one may move without the other.
+MINIMUM_PUBLISHED_PAPER_SIZE = 20
+
 # The platform's standard exam shape, stated once so both the create-time and
 # the publish-time checks quote the same numbers.
 STANDARD_PAPER_SIZE = 20
@@ -684,6 +693,14 @@ class ProctorStatusOut(BaseModel):
     seconds_remaining: int
     status: SessionStatus
     connection_accepted: bool = True
+
+    # Violations counted from the persisted event log, so a reconnect cannot
+    # reset them. `violations` of `max_violations` have been used; when they
+    # are equal the sitting has been ended.
+    violations: int = 0
+    max_violations: int = 3
+    terminated: bool = False
+
     warnings_issued: int = 0
     max_warnings: int = 3
     message: Optional[str] = None
@@ -847,6 +864,16 @@ class ExamSummaryOut(BaseModel):
     pending_reviews: int
     flagged_sessions: int
     mean_score_percent: Optional[float]
+
+    # Publish readiness, decided on the server so the publish screen cannot
+    # disagree with what the publish endpoint will actually do. A UI that
+    # re-implemented "is this long enough" would need its own copy of the
+    # minimum and its own handling of randomised papers, and would drift the
+    # first time either changed.
+    publishable_question_count: int = 0
+    minimum_questions: int = MINIMUM_PUBLISHED_PAPER_SIZE
+    is_ready_to_publish: bool = False
+    blocking_reason: Optional[str] = None
 
 
 class StudentExamCardOut(BaseModel):

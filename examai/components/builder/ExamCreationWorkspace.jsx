@@ -3,22 +3,20 @@
 /**
  * Creating an exam.
  *
- * Every field is controlled. The previous version used defaultValue, which
- * looked identical and captured nothing — an examiner could type a whole paper
- * and save an empty one.
+ * A paper is assembled from two sources and this screen supports both,
+ * because an examiner does both: most questions already exist in the bank and
+ * should be reused, and the few that do not get written here. An earlier
+ * version of this screen only authored new questions, which meant every exam
+ * silently duplicated bank rows and a question written last term had to be
+ * retyped. The bank tab is the default for that reason.
  *
- * Publishing is four calls in order, because that is the shape the API has:
- * each question is created in the bank, the exam is created, the questions are
- * attached to it, and only then is it published. Ordering matters — publish
- * refuses an exam with no questions, and an exam that has been sat freezes its
- * question list, so attaching has to happen before anyone is admitted.
- *
- * Partial failure is reported rather than swallowed. If question three is
- * rejected, the two already created stay in the bank and the examiner is told
- * which one failed and why, instead of losing the lot to a generic error.
+ * Publishing is four calls in order, forced by the shape of the API: create
+ * the questions that are new, create the exam, attach the whole paper, then
+ * publish. Bank questions are attached by the id they already have — they are
+ * never re-created.
  */
 
-import { useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlignLeft,
   CheckCircle2,
@@ -26,12 +24,13 @@ import {
   CircleDot,
   FileText,
   FileUp,
-  GripVertical,
-  ImageIcon,
-  Info,
+  Image as ImageIcon,
+  Library,
+  ListChecks,
   Loader2,
   Plus,
-  Settings2,
+  Search,
+  Shuffle,
   Trash2,
   X,
 } from "lucide-react";
@@ -39,6 +38,17 @@ import {
 import { api } from "../../lib/api";
 import { COLORS, STATUS } from "../../lib/theme";
 import { Badge, Button, Panel } from "../ui/primitives";
+
+// Mirrors STANDARD_TYPE_MIX and STANDARD_PAPER_SIZE in the backend's
+// schemas.py. The backend is the authority — it refuses to publish a standard
+// paper that does not match — so this copy exists only to show progress while
+// the paper is being assembled.
+const STANDARD_MIX = { mcq: 12, short_answer: 5, long_answer: 3 };
+const STANDARD_SIZE = 20;
+
+// Mirrors MINIMUM_PUBLISHED_PAPER_SIZE. Same reasoning: the server refuses,
+// this only shows how far off you are while you work.
+const MINIMUM_SIZE = 20;
 
 const QUESTION_TYPES = [
   { key: "mcq", label: "Multiple choice", icon: CircleDot, hint: "One correct option" },
@@ -48,16 +58,30 @@ const QUESTION_TYPES = [
   { key: "image_upload", label: "Handwritten upload", icon: ImageIcon, hint: "Photo of working" },
 ];
 
+const DIFFICULTIES = ["easy", "medium", "hard"];
 const OPTION_TYPES = ["mcq", "multi_select"];
 const TEXT_TYPES = ["short_answer", "long_answer"];
 
-let nextId = 1;
-const newId = () => nextId++;
+const DIFFICULTY_TONE = {
+  easy: STATUS.good,
+  medium: STATUS.warning,
+  hard: STATUS.critical,
+};
 
-function blankQuestion(type) {
+let nextLocalId = 1;
+
+function typeMeta(key) {
+  return QUESTION_TYPES.find((t) => t.key === key) || QUESTION_TYPES[0];
+}
+
+function blankDraft(type, subject) {
   return {
-    localId: newId(),
+    kind: "draft",
+    localId: nextLocalId++,
+    subject,
     type,
+    topic: "",
+    difficulty: "medium",
     prompt: "",
     marks: type === "long_answer" ? 8 : type === "image_upload" ? 6 : 2,
     negative: OPTION_TYPES.includes(type) ? 0.5 : 0,
@@ -73,28 +97,37 @@ function blankQuestion(type) {
   };
 }
 
-function typeMeta(key) {
-  return QUESTION_TYPES.find((t) => t.key === key) || QUESTION_TYPES[0];
+/** A bank row, adapted into a paper item. */
+function fromBank(question) {
+  return {
+    kind: "bank",
+    id: question.id,
+    subject: question.subject,
+    topic: question.topic,
+    type: question.question_type,
+    difficulty: question.difficulty,
+    prompt: question.prompt,
+    marks: question.max_marks,
+  };
 }
 
-/**
- * Catch locally what the API would reject, so an examiner sees "question 3
- * has no correct option" beside question 3 rather than a 422 after a
- * round-trip that also created questions 1 and 2.
- */
-function validate(settings, questions) {
+/** Catch locally what the API would reject, named per question. */
+function validate(settings, paper) {
   const problems = [];
   if (!settings.title.trim()) problems.push("The exam needs a title.");
   if (!settings.subject.trim()) problems.push("The exam needs a subject.");
   if (!Number(settings.duration) || Number(settings.duration) <= 0)
     problems.push("Duration must be more than zero minutes.");
-  if (questions.length === 0) problems.push("Add at least one question.");
+  const threshold = Number(settings.reviewThreshold);
+  if (!Number.isFinite(threshold) || threshold < 0 || threshold > 100)
+    problems.push("The review threshold must be between 0 and 100.");
 
-  questions.forEach((q, i) => {
+  paper.forEach((q, i) => {
+    if (q.kind !== "draft") return;
     const at = `Question ${i + 1}`;
     if (!q.prompt.trim()) problems.push(`${at} has no text.`);
-    if (!Number(q.marks) || Number(q.marks) <= 0) problems.push(`${at} must be worth more than zero marks.`);
-
+    if (!Number(q.marks) || Number(q.marks) <= 0)
+      problems.push(`${at} must be worth more than zero marks.`);
     if (OPTION_TYPES.includes(q.type)) {
       const filled = q.options.filter((o) => o.text.trim());
       if (filled.length < 2) problems.push(`${at} needs at least two options.`);
@@ -107,135 +140,456 @@ function validate(settings, questions) {
   return problems;
 }
 
-/** Map the editor's shape onto the API's. */
 function toQuestionPayload(q, subject) {
   const payload = {
     subject,
     question_type: q.type,
-    difficulty: "medium",
+    difficulty: q.difficulty || "medium",
     prompt: q.prompt.trim(),
     max_marks: Number(q.marks),
     negative_marks: OPTION_TYPES.includes(q.type) ? Number(q.negative) || 0 : 0,
   };
+  if (q.topic?.trim()) payload.topic = q.topic.trim();
 
   if (OPTION_TYPES.includes(q.type)) {
     payload.options = q.options
       .filter((o) => o.text.trim())
       .map((o) => ({ text: o.text.trim(), is_correct: !!o.correct }));
   }
-
-  if (TEXT_TYPES.includes(q.type)) {
+  if (TEXT_TYPES.includes(q.type) || q.type === "image_upload") {
     if (q.modelAnswer.trim()) payload.model_answer = q.modelAnswer.trim();
+  }
+  if (TEXT_TYPES.includes(q.type)) {
     if (q.wordLimit) payload.word_limit = Number(q.wordLimit);
-    const concepts = q.keyConcepts
-      .split("\n")
-      .map((c) => c.trim())
-      .filter(Boolean);
+    const concepts = q.keyConcepts.split("\n").map((c) => c.trim()).filter(Boolean);
     if (concepts.length) payload.key_concepts = concepts;
   }
-
-  if (q.type === "image_upload" && q.modelAnswer.trim()) {
-    payload.model_answer = q.modelAnswer.trim();
-  }
-
   return payload;
 }
 
 // ---------------------------------------------------------------------------
-// Manual builder
+// The paper being assembled
 // ---------------------------------------------------------------------------
 
-function ManualBuilder({ questions, setQuestions, activeId, setActiveId }) {
-  const active = questions.find((q) => q.localId === activeId) || questions[0] || null;
-  const totalMarks = questions.reduce((sum, q) => sum + (Number(q.marks) || 0), 0);
+// ---------------------------------------------------------------------------
+// Question bank
+// ---------------------------------------------------------------------------
 
-  const patch = (changes) =>
-    setQuestions((qs) => qs.map((q) => (q.localId === active.localId ? { ...q, ...changes } : q)));
+function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
+  const [questionType, setQuestionType] = useState("");
+  const [difficulty, setDifficulty] = useState("");
+  const [search, setSearch] = useState("");
+  // Rows are stored with the subject they were fetched for. Reading them back
+  // through that key means a subject change shows nothing stale rather than
+  // offering a question from the previous subject — which would then be
+  // attached to an exam that does not cover it.
+  const [bank, setBank] = useState({ subject: null, items: [], total: 0 });
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [hasLoaded, setHasLoaded] = useState(false);
+  // Counts for the whole subject, not the current filter. An examiner
+  // deciding whether a paper is buildable needs to know what exists, and the
+  // filtered count cannot tell them: filtering to long answers and seeing
+  // three says nothing about whether there are thirty.
+  const [available, setAvailable] = useState(null);
+  const [working, setWorking] = useState(null);
 
-  const patchOption = (index, changes) =>
-    setQuestions((qs) =>
-      qs.map((q) =>
-        q.localId === active.localId
-          ? {
-              ...q,
-              options: q.options.map((o, i) => {
-                if (i !== index) {
-                  // Selecting a correct option on a single-choice question has
-                  // to clear the others, or the API rejects the whole paper on
-                  // save for having two right answers.
-                  return q.type === "mcq" && changes.correct ? { ...o, correct: false } : o;
-                }
-                return { ...o, ...changes };
-              }),
+  const chosen = useMemo(
+    () => new Set(paper.filter((q) => q.kind === "bank").map((q) => q.id)),
+    [paper]
+  );
+
+  const query = useCallback(
+    (extra = {}) => {
+      const params = new URLSearchParams({ subject: settings.subject.trim(), limit: "100" });
+      if (questionType) params.set("question_type", questionType);
+      if (difficulty) params.set("difficulty", difficulty);
+      if (search.trim()) params.set("search", search.trim());
+      for (const [k, v] of Object.entries(extra)) params.set(k, v);
+      return params;
+    },
+    [settings.subject, questionType, difficulty, search]
+  );
+
+  const hasSubject = settings.subject.trim().length > 0;
+
+  useEffect(() => {
+    if (!hasSubject) return undefined;
+    let cancelled = false;
+    const forSubject = settings.subject.trim();
+
+    api
+      .get(`/questions?subject=${encodeURIComponent(forSubject)}&limit=100`)
+      .then((data) => {
+        if (cancelled) return;
+        const tally = {};
+        for (const q of data.items || []) {
+          tally[q.question_type] = (tally[q.question_type] || 0) + 1;
+        }
+        setAvailable({ subject: forSubject, tally, total: data.total });
+      })
+      .catch(() => {
+        if (!cancelled) setAvailable(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hasSubject, settings.subject]);
+
+  useEffect(() => {
+    if (!hasSubject) return undefined;
+    let cancelled = false;
+    // 250ms debounce so typing in the search box is one request, not one per
+    // keystroke. setLoading moves inside the timer with it: setting it in the
+    // effect body would cascade a render on every keystroke to show a spinner
+    // for a request that has not been made yet.
+    const forSubject = settings.subject.trim();
+    const timer = setTimeout(() => {
+      if (cancelled) return;
+      setLoading(true);
+      api
+        .get(`/questions?${query()}`)
+        .then((data) => {
+          if (cancelled) return;
+          setBank({ subject: forSubject, items: data.items, total: data.total });
+          setError("");
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          setError(err.message);
+          setBank({ subject: forSubject, items: [], total: 0 });
+        })
+        .finally(() => {
+          if (cancelled) return;
+          setLoading(false);
+          setHasLoaded(true);
+        });
+    }, 250);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      // Without this, clearing the subject while a request was in flight left
+      // the spinner running with no request behind it and no way back.
+      setLoading(false);
+    };
+  }, [query, hasSubject, settings.subject]);
+
+  /**
+   * Draw without replacement from the filtered pool.
+   *
+   * Deliberately refuses to pick fewer than asked rather than quietly
+   * returning a short paper — an examiner who asked for ten and silently got
+   * four finds out at publish, or worse, does not.
+   */
+  const pickRandom = async (n) => {
+    setWorking(`pick-${n}`);
+    try {
+      const data = await api.get(`/questions?${query()}`);
+      const pool = data.items.filter((q) => !chosen.has(q.id));
+      if (pool.length < n) {
+        onNotice({
+          tone: STATUS.warning,
+          text: `Only ${pool.length} unselected question(s) match these filters, but ${n} were asked for. Widen the filters or add to the bank — nothing was picked rather than picking fewer.`,
+        });
+        return;
+      }
+      // Index-seeded shuffle: Math.random is fine here, this is a UI convenience.
+      const shuffled = [...pool].sort(() => Math.random() - 0.5);
+      onBulkAdd(shuffled.slice(0, n).map(fromBank));
+    } catch (err) {
+      onNotice({ tone: STATUS.critical, text: err.message });
+    } finally {
+      setWorking(null);
+    }
+  };
+
+  /** Top the paper up to the standard 12 / 5 / 3 mix from this subject. */
+  const fillStandard = async () => {
+    setWorking("fill");
+    try {
+      const tally = { mcq: 0, short_answer: 0, long_answer: 0 };
+      for (const q of paper) if (q.type in tally) tally[q.type] += 1;
+
+      // Questions already on the paper that are not part of the mix still
+      // occupy slots in the twenty. Topping the three types up to 12/5/3 while
+      // ignoring these produced a 22-question paper reported as a standard 20.
+      const offMix = paper.length - (tally.mcq + tally.short_answer + tally.long_answer);
+      const overQuota = Object.entries(STANDARD_MIX)
+        .map(([type, want]) => Math.max(0, tally[type] - want))
+        .reduce((a, b) => a + b, 0);
+
+      if (offMix + overQuota > 0) {
+        const parts = [];
+        if (offMix > 0)
+          parts.push(`${offMix} question(s) outside the mix (multi-select or handwritten)`);
+        if (overQuota > 0) parts.push(`${overQuota} question(s) over a type's reference count`);
+        onNotice({
+          tone: STATUS.warning,
+          text: `The paper already holds ${parts.join(" and ")}, so topping it up would overshoot ${STANDARD_SIZE}. Remove those first, or clear the paper. Nothing was added.`,
+        });
+        return;
+      }
+
+      const additions = [];
+      const shortfalls = [];
+
+      for (const [type, want] of Object.entries(STANDARD_MIX)) {
+        const needed = want - tally[type];
+        if (needed <= 0) continue;
+        const params = new URLSearchParams({
+          subject: settings.subject.trim(),
+          question_type: type,
+          limit: "100",
+        });
+        const data = await api.get(`/questions?${params}`);
+        const pool = data.items.filter(
+          (q) => !chosen.has(q.id) && !additions.some((a) => a.id === q.id)
+        );
+        if (pool.length < needed) {
+          shortfalls.push(`${typeMeta(type).label}: need ${needed} more, bank has ${pool.length}`);
+          continue;
+        }
+        additions.push(...[...pool].sort(() => Math.random() - 0.5).slice(0, needed));
+      }
+
+      if (shortfalls.length) {
+        onNotice({
+          tone: STATUS.warning,
+          text: `The bank cannot fill a standard paper for ${settings.subject}. ${shortfalls.join("; ")}. Nothing was added.`,
+        });
+        return;
+      }
+      onBulkAdd(additions.map(fromBank));
+      const resulting = paper.length + additions.length;
+      onNotice(
+        resulting === STANDARD_SIZE
+          ? { tone: STATUS.good, text: `Filled to the standard ${STANDARD_SIZE}-question mix.` }
+          : {
+              tone: STATUS.warning,
+              text: `Added ${additions.length} question(s); the paper is now ${resulting}, not ${STANDARD_SIZE}.`,
             }
-          : q
-      )
-    );
-
-  const addQuestion = (type) => {
-    const q = blankQuestion(type);
-    setQuestions((qs) => [...qs, q]);
-    setActiveId(q.localId);
+      );
+    } catch (err) {
+      onNotice({ tone: STATUS.critical, text: err.message });
+    } finally {
+      setWorking(null);
+    }
   };
 
-  const removeQuestion = () => {
-    setQuestions((qs) => {
-      const remaining = qs.filter((q) => q.localId !== active.localId);
-      setActiveId(remaining[0]?.localId ?? null);
-      return remaining;
-    });
-  };
+  // Only show rows that belong to the subject currently on the form.
+  const current = hasSubject && bank.subject === settings.subject.trim();
+  const rows = current ? bank.items : [];
+  const matching = current ? bank.total : 0;
+  // The API caps this page at 100; saying "127 match" above a list of 100 and
+  // pickers that can only see 100 would be a lie about what is reachable.
+  const capped = matching > rows.length;
 
   return (
-    <div className="grid gap-4 lg:grid-cols-[minmax(0,320px)_minmax(0,1fr)]">
-      <Panel title="Paper" subtitle={`${questions.length} questions · ${totalMarks} marks`} bodyClass="p-0">
-        <ul>
-          {questions.map((question, index) => {
-            const meta = typeMeta(question.type);
-            const Icon = meta.icon;
+    <Panel
+      title="Question bank"
+      subtitle={
+        !hasSubject
+          ? "Choose a subject in the settings above"
+          : capped
+            ? `Showing the first ${rows.length} of ${matching} matches in ${settings.subject} — narrow the filters to reach the rest`
+            : `${matching} question${matching === 1 ? "" : "s"} match in ${settings.subject}`
+      }
+      bodyClass="p-0"
+    >
+      {/* Filters in one row above the list. */}
+      <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2.5" style={{ borderColor: COLORS.border }}>
+        <div className="relative">
+          <Search
+            className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2"
+            style={{ color: COLORS.inkFaint }}
+            aria-hidden="true"
+          />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search prompts…"
+            className="w-52 rounded border py-1.5 pl-7 pr-2 text-xs outline-none focus:border-[#6264A7]"
+            style={{ borderColor: COLORS.borderStrong }}
+          />
+        </div>
+
+        <select
+          value={questionType}
+          onChange={(e) => setQuestionType(e.target.value)}
+          className="rounded border px-2 py-1.5 text-xs outline-none focus:border-[#6264A7]"
+          style={{ borderColor: COLORS.borderStrong }}
+        >
+          <option value="">All types</option>
+          {QUESTION_TYPES.map((t) => (
+            <option key={t.key} value={t.key}>
+              {t.label}
+            </option>
+          ))}
+        </select>
+
+        <select
+          value={difficulty}
+          onChange={(e) => setDifficulty(e.target.value)}
+          className="rounded border px-2 py-1.5 text-xs outline-none focus:border-[#6264A7]"
+          style={{ borderColor: COLORS.borderStrong }}
+        >
+          <option value="">All difficulties</option>
+          {DIFFICULTIES.map((d) => (
+            <option key={d} value={d} className="capitalize">
+              {d}
+            </option>
+          ))}
+        </select>
+
+        <div className="ml-auto flex items-center gap-1.5">
+          <Button variant="secondary" disabled={!!working || !rows.length} onClick={() => pickRandom(5)}>
+            {working === "pick-5" ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Shuffle className="h-3.5 w-3.5" />
+            )}
+            Pick 5
+          </Button>
+          <Button variant="secondary" disabled={!!working || !rows.length} onClick={() => pickRandom(10)}>
+            {working === "pick-10" ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Shuffle className="h-3.5 w-3.5" />
+            )}
+            Pick 10
+          </Button>
+          <Button variant="primary" disabled={!!working || !hasSubject} onClick={fillStandard}>
+            {working === "fill" ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <ListChecks className="h-3.5 w-3.5" />
+            )}
+            Fill a standard 20
+          </Button>
+        </div>
+      </div>
+
+      {hasSubject && available?.subject === settings.subject.trim() && (
+        <div
+          className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-3 py-2"
+          style={{ borderColor: COLORS.border, backgroundColor: "#FAFAFA" }}
+        >
+          <span className="text-[10px] font-medium" style={{ color: COLORS.inkMuted }}>
+            In this subject:
+          </span>
+          {QUESTION_TYPES.map(({ key, label, icon: Icon }) => {
+            const n = available.tally[key] || 0;
             return (
-              <li key={question.localId}>
-                <button
-                  onClick={() => setActiveId(question.localId)}
-                  className="flex w-full items-start gap-2 border-b px-3 py-2.5 text-left last:border-b-0 hover:bg-[#FAFAFA]"
-                  style={{
-                    borderColor: COLORS.border,
-                    backgroundColor: question.localId === activeId ? COLORS.accentSoft : undefined,
-                  }}
+              <span
+                key={key}
+                className="flex items-center gap-1 text-[10px] tabular-nums"
+                style={{ color: n === 0 ? COLORS.inkFaint : COLORS.inkMuted }}
+              >
+                <Icon className="h-3 w-3" aria-hidden="true" />
+                {label} <strong style={{ color: n === 0 ? COLORS.inkFaint : COLORS.ink }}>{n}</strong>
+              </span>
+            );
+          })}
+        </div>
+      )}
+
+      {error && (
+        <p className="px-4 py-3 text-xs" style={{ color: STATUS.critical.text }}>
+          {error}
+        </p>
+      )}
+
+      {loading ? (
+        <div className="flex items-center justify-center gap-2 py-12 text-xs" style={{ color: COLORS.inkMuted }}>
+          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> Loading the bank…
+        </div>
+      ) : rows.length === 0 ? (
+        <p className="py-12 text-center text-xs" style={{ color: COLORS.inkFaint }}>
+          {!hasSubject
+            ? "Set the exam's subject to browse its questions."
+            : error
+              ? "The bank could not be loaded."
+              : hasLoaded
+                ? "No questions match these filters."
+                : "Loading the bank…"}
+        </p>
+      ) : (
+        <ul className="max-h-[520px] overflow-y-auto">
+          {rows.map((question) => {
+            const added = chosen.has(question.id);
+            const meta = typeMeta(question.question_type);
+            const Icon = meta.icon;
+            const diffTone = DIFFICULTY_TONE[question.difficulty] || STATUS.neutral;
+
+            return (
+              <li
+                key={question.id}
+                className="flex items-start gap-3 border-b px-4 py-2.5 last:border-b-0 hover:bg-[#FAFAFA]"
+                style={{ borderColor: COLORS.border }}
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="line-clamp-2 text-xs">{question.prompt}</p>
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                    <span className="flex items-center gap-1 text-[10px]" style={{ color: COLORS.inkMuted }}>
+                      <Icon className="h-3 w-3" aria-hidden="true" />
+                      {meta.label}
+                    </span>
+                    <Badge tone={{ ...diffTone, key: "neutral" }} icon={false}>
+                      {question.difficulty}
+                    </Badge>
+                    {question.topic && (
+                      <span className="text-[10px]" style={{ color: COLORS.inkFaint }}>
+                        {question.topic}
+                      </span>
+                    )}
+                    <span className="text-[10px] tabular-nums" style={{ color: COLORS.inkFaint }}>
+                      {question.max_marks} {question.max_marks === 1 ? "mark" : "marks"}
+                    </span>
+                  </div>
+                </div>
+                <Button
+                  variant={added ? "secondary" : "primary"}
+                  onClick={() => onAdd(question, added)}
                 >
-                  <GripVertical className="mt-0.5 h-3.5 w-3.5 shrink-0" style={{ color: COLORS.inkFaint }} aria-hidden="true" />
-                  <span className="mt-0.5 w-4 shrink-0 text-[11px] tabular-nums" style={{ color: COLORS.inkFaint }}>
-                    {index + 1}
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-center gap-1.5">
-                      <Icon className="h-3 w-3 shrink-0" style={{ color: COLORS.inkMuted }} aria-hidden="true" />
-                      <span className="text-[10px]" style={{ color: COLORS.inkMuted }}>
-                        {meta.label}
-                      </span>
-                      <span className="ml-auto text-[10px] tabular-nums" style={{ color: COLORS.inkFaint }}>
-                        {question.marks}m
-                      </span>
-                    </span>
-                    <span className="mt-0.5 line-clamp-2 block text-xs">
-                      {question.prompt || <span style={{ color: COLORS.inkFaint }}>Untitled question</span>}
-                    </span>
-                  </span>
-                </button>
+                  {added ? (
+                    <>
+                      <X className="h-3 w-3" /> Remove
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="h-3 w-3" /> Add
+                    </>
+                  )}
+                </Button>
               </li>
             );
           })}
         </ul>
+      )}
+    </Panel>
+  );
+}
 
-        <div className="border-t p-3" style={{ borderColor: COLORS.border }}>
-          <p className="mb-2 text-[11px] font-medium" style={{ color: COLORS.inkMuted }}>
-            Add a question
+// ---------------------------------------------------------------------------
+// Writing a new question
+// ---------------------------------------------------------------------------
+
+function QuestionEditor({ draft, onPatch, onRemove, onAddNew }) {
+  if (!draft) {
+    return (
+      <Panel title="Write a question" subtitle="Adds a new question to the bank and to this paper">
+        <div className="px-4 py-10 text-center">
+          <FileText className="mx-auto h-8 w-8" style={{ color: COLORS.inkFaint }} aria-hidden="true" />
+          <p className="mt-2 text-xs" style={{ color: COLORS.inkMuted }}>
+            Pick a question type to start writing.
           </p>
-          <div className="grid grid-cols-2 gap-1.5">
+          <div className="mx-auto mt-3 grid max-w-md grid-cols-2 gap-1.5">
             {QUESTION_TYPES.map(({ key, label, icon: Icon }) => (
               <button
                 key={key}
-                onClick={() => addQuestion(key)}
+                onClick={() => onAddNew(key)}
                 className="flex items-center gap-1.5 rounded border px-2 py-1.5 text-[11px] hover:bg-[#FAFAFA]"
                 style={{ borderColor: COLORS.borderStrong, color: COLORS.inkMuted }}
               >
@@ -246,362 +600,820 @@ function ManualBuilder({ questions, setQuestions, activeId, setActiveId }) {
           </div>
         </div>
       </Panel>
+    );
+  }
 
-      {active ? (
-        <Panel
-          title={typeMeta(active.type).label}
-          subtitle={typeMeta(active.type).hint}
-          action={
-            <Button variant="danger" onClick={removeQuestion}>
-              <Trash2 className="h-3.5 w-3.5" /> Remove
+  const patchOption = (index, changes) =>
+    onPatch({
+      options: draft.options.map((o, i) => {
+        if (i !== index) return draft.type === "mcq" && changes.correct ? { ...o, correct: false } : o;
+        return { ...o, ...changes };
+      }),
+    });
+
+  return (
+    <Panel
+      title={typeMeta(draft.type).label}
+      subtitle={typeMeta(draft.type).hint}
+      action={
+        <div className="flex gap-1.5">
+          <Button variant="secondary" onClick={() => onAddNew(draft.type)}>
+            <Plus className="h-3.5 w-3.5" /> Another
+          </Button>
+          <Button variant="danger" onClick={onRemove}>
+            <Trash2 className="h-3.5 w-3.5" /> Remove
+          </Button>
+        </div>
+      }
+    >
+      <div className="space-y-4">
+        <div>
+          <label className="mb-1 block text-[11px] font-medium" htmlFor="q-prompt">
+            Question
+          </label>
+          <textarea
+            id="q-prompt"
+            rows={3}
+            value={draft.prompt}
+            onChange={(e) => onPatch({ prompt: e.target.value })}
+            placeholder="What is being asked…"
+            className="w-full resize-y rounded border px-3 py-2 text-sm outline-none focus:border-[#6264A7]"
+            style={{ borderColor: COLORS.borderStrong }}
+          />
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="mb-1 block text-[11px] font-medium" htmlFor="q-topic">
+              Topic <span className="font-normal" style={{ color: COLORS.inkFaint }}>optional</span>
+            </label>
+            <input
+              id="q-topic"
+              value={draft.topic}
+              onChange={(e) => onPatch({ topic: e.target.value })}
+              placeholder="e.g. Trees"
+              className="w-full rounded border px-2 py-1.5 text-xs outline-none focus:border-[#6264A7]"
+              style={{ borderColor: COLORS.borderStrong }}
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-medium" htmlFor="q-difficulty">
+              Difficulty
+            </label>
+            <select
+              id="q-difficulty"
+              value={draft.difficulty}
+              onChange={(e) => onPatch({ difficulty: e.target.value })}
+              className="w-full rounded border px-2 py-1.5 text-xs capitalize outline-none focus:border-[#6264A7]"
+              style={{ borderColor: COLORS.borderStrong }}
+            >
+              {DIFFICULTIES.map((d) => (
+                <option key={d} value={d}>
+                  {d}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {OPTION_TYPES.includes(draft.type) && (
+          <div>
+            <div className="mb-1.5 flex items-center justify-between">
+              <label className="text-[11px] font-medium">Options</label>
+              <span className="text-[10px]" style={{ color: COLORS.inkFaint }}>
+                {draft.type === "mcq" ? "Exactly one correct" : "Mark every correct option"}
+              </span>
+            </div>
+            <ul className="space-y-1.5">
+              {draft.options.map((option, index) => (
+                <li key={index} className="flex items-center gap-2">
+                  <input
+                    type={draft.type === "mcq" ? "radio" : "checkbox"}
+                    name={`correct-${draft.localId}`}
+                    checked={!!option.correct}
+                    onChange={(e) => patchOption(index, { correct: e.target.checked })}
+                    className="h-3.5 w-3.5 shrink-0 accent-[#0E7A3C]"
+                    aria-label={`Option ${index + 1} is correct`}
+                  />
+                  <input
+                    value={option.text}
+                    onChange={(e) => patchOption(index, { text: e.target.value })}
+                    placeholder={`Option ${index + 1}`}
+                    className="flex-1 rounded border px-2 py-1.5 text-xs outline-none focus:border-[#6264A7]"
+                    style={{
+                      borderColor: option.correct ? STATUS.good.border : COLORS.borderStrong,
+                      backgroundColor: option.correct ? STATUS.good.bg : "#FFFFFF",
+                    }}
+                  />
+                  <button
+                    onClick={() => onPatch({ options: draft.options.filter((_, i) => i !== index) })}
+                    disabled={draft.options.length <= 2}
+                    className="rounded p-1 hover:bg-[#F0F0F0] disabled:opacity-30"
+                    aria-label={`Remove option ${index + 1}`}
+                  >
+                    <X className="h-3.5 w-3.5" style={{ color: COLORS.inkFaint }} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <Button
+              variant="secondary"
+              className="mt-2"
+              onClick={() => onPatch({ options: [...draft.options, { text: "", correct: false }] })}
+            >
+              <Plus className="h-3 w-3" /> Add option
             </Button>
-          }
-        >
-          <div className="space-y-4">
+          </div>
+        )}
+
+        {(TEXT_TYPES.includes(draft.type) || draft.type === "image_upload") && (
+          <>
             <div>
-              <label className="mb-1 block text-[11px] font-medium" htmlFor="q-prompt">
-                Question
+              <label className="mb-1 block text-[11px] font-medium" htmlFor="q-model">
+                Model answer
+                <span className="ml-1 font-normal" style={{ color: COLORS.inkFaint }}>
+                  — what the AI grades against
+                </span>
               </label>
               <textarea
-                id="q-prompt"
+                id="q-model"
                 rows={3}
-                value={active.prompt}
-                onChange={(e) => patch({ prompt: e.target.value })}
-                placeholder="What is being asked…"
-                className="w-full resize-y rounded border px-3 py-2 text-sm outline-none focus:border-[#6264A7]"
-                style={{ borderColor: COLORS.borderStrong }}
+                value={draft.modelAnswer}
+                onChange={(e) => onPatch({ modelAnswer: e.target.value })}
+                placeholder="The answer a full-marks response would contain…"
+                className="w-full resize-y rounded border px-3 py-2 text-xs outline-none focus:border-[#6264A7]"
+                style={{ borderColor: COLORS.accentBorder, backgroundColor: COLORS.accentSoft }}
               />
             </div>
 
-            {OPTION_TYPES.includes(active.type) && (
+            {TEXT_TYPES.includes(draft.type) && (
               <div>
-                <div className="mb-1.5 flex items-center justify-between">
-                  <label className="text-[11px] font-medium">Options</label>
-                  <span className="text-[10px]" style={{ color: COLORS.inkFaint }}>
-                    {active.type === "mcq" ? "Exactly one correct" : "Mark every correct option"}
+                <label className="mb-1 block text-[11px] font-medium" htmlFor="q-concepts">
+                  Key concepts
+                  <span className="ml-1 font-normal" style={{ color: COLORS.inkFaint }}>
+                    — one per line, optional
                   </span>
-                </div>
-                <ul className="space-y-1.5">
-                  {active.options.map((option, index) => (
-                    <li key={index} className="flex items-center gap-2">
-                      <input
-                        type={active.type === "mcq" ? "radio" : "checkbox"}
-                        name={`correct-${active.localId}`}
-                        checked={!!option.correct}
-                        onChange={(e) => patchOption(index, { correct: e.target.checked })}
-                        className="h-3.5 w-3.5 shrink-0 accent-[#0E7A3C]"
-                        aria-label={`Option ${index + 1} is correct`}
-                      />
-                      <input
-                        value={option.text}
-                        onChange={(e) => patchOption(index, { text: e.target.value })}
-                        placeholder={`Option ${index + 1}`}
-                        className="flex-1 rounded border px-2 py-1.5 text-xs outline-none focus:border-[#6264A7]"
-                        style={{
-                          borderColor: option.correct ? STATUS.good.border : COLORS.borderStrong,
-                          backgroundColor: option.correct ? STATUS.good.bg : "#FFFFFF",
-                        }}
-                      />
-                      <button
-                        onClick={() =>
-                          patch({ options: active.options.filter((_, i) => i !== index) })
-                        }
-                        disabled={active.options.length <= 2}
-                        className="rounded p-1 hover:bg-[#F0F0F0] disabled:opacity-30"
-                        aria-label={`Remove option ${index + 1}`}
-                      >
-                        <X className="h-3.5 w-3.5" style={{ color: COLORS.inkFaint }} />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-                <Button
-                  variant="secondary"
-                  className="mt-2"
-                  onClick={() => patch({ options: [...active.options, { text: "", correct: false }] })}
-                >
-                  <Plus className="h-3 w-3" /> Add option
-                </Button>
+                </label>
+                <textarea
+                  id="q-concepts"
+                  rows={3}
+                  value={draft.keyConcepts}
+                  onChange={(e) => onPatch({ keyConcepts: e.target.value })}
+                  placeholder={"balance factor exceeds ±1\nrestores O(log n) height"}
+                  className="w-full resize-y rounded border px-3 py-2 text-xs outline-none focus:border-[#6264A7]"
+                  style={{ borderColor: COLORS.borderStrong }}
+                />
+                <p className="mt-1 text-[10px]" style={{ color: COLORS.inkFaint }}>
+                  The grader reports which of these an answer covered, which is what turns a suggested
+                  score into a breakdown you can check.
+                </p>
               </div>
             )}
+          </>
+        )}
 
-            {(TEXT_TYPES.includes(active.type) || active.type === "image_upload") && (
-              <>
-                <div>
-                  <label className="mb-1 block text-[11px] font-medium" htmlFor="q-model">
-                    Model answer
-                    <span className="ml-1 font-normal" style={{ color: COLORS.inkFaint }}>
-                      — what the AI grades against
-                    </span>
-                  </label>
-                  <textarea
-                    id="q-model"
-                    rows={3}
-                    value={active.modelAnswer}
-                    onChange={(e) => patch({ modelAnswer: e.target.value })}
-                    placeholder="The answer a full-marks response would contain…"
-                    className="w-full resize-y rounded border px-3 py-2 text-xs outline-none focus:border-[#6264A7]"
-                    style={{ borderColor: COLORS.accentBorder, backgroundColor: COLORS.accentSoft }}
-                  />
-                </div>
+        <div className="grid grid-cols-3 gap-3">
+          <div>
+            <label className="mb-1 block text-[11px] font-medium" htmlFor="q-marks">
+              Marks
+            </label>
+            <input
+              id="q-marks"
+              type="number"
+              min={0}
+              step={0.5}
+              value={draft.marks}
+              onChange={(e) => onPatch({ marks: e.target.value })}
+              className="w-full rounded border px-2 py-1.5 text-xs tabular-nums outline-none focus:border-[#6264A7]"
+              style={{ borderColor: COLORS.borderStrong }}
+            />
+          </div>
+          {OPTION_TYPES.includes(draft.type) && (
+            <div>
+              <label className="mb-1 block text-[11px] font-medium" htmlFor="q-negative">
+                Negative marks
+              </label>
+              <input
+                id="q-negative"
+                type="number"
+                min={0}
+                step={0.25}
+                value={draft.negative}
+                onChange={(e) => onPatch({ negative: e.target.value })}
+                className="w-full rounded border px-2 py-1.5 text-xs tabular-nums outline-none focus:border-[#6264A7]"
+                style={{ borderColor: COLORS.borderStrong }}
+              />
+            </div>
+          )}
+          {TEXT_TYPES.includes(draft.type) && (
+            <div>
+              <label className="mb-1 block text-[11px] font-medium" htmlFor="q-words">
+                Word limit
+              </label>
+              <input
+                id="q-words"
+                type="number"
+                min={0}
+                value={draft.wordLimit ?? ""}
+                onChange={(e) => onPatch({ wordLimit: e.target.value ? Number(e.target.value) : null })}
+                placeholder="none"
+                className="w-full rounded border px-2 py-1.5 text-xs tabular-nums outline-none focus:border-[#6264A7]"
+                style={{ borderColor: COLORS.borderStrong }}
+              />
+            </div>
+          )}
+        </div>
+      </div>
+    </Panel>
+  );
+}
 
-                <div>
-                  <label className="mb-1 block text-[11px] font-medium" htmlFor="q-concepts">
-                    Key concepts
-                    <span className="ml-1 font-normal" style={{ color: COLORS.inkFaint }}>
-                      — one per line, optional
-                    </span>
-                  </label>
-                  <textarea
-                    id="q-concepts"
-                    rows={3}
-                    value={active.keyConcepts}
-                    onChange={(e) => patch({ keyConcepts: e.target.value })}
-                    placeholder={"balance factor exceeds ±1\nrestores O(log n) height"}
-                    className="w-full resize-y rounded border px-3 py-2 text-xs outline-none focus:border-[#6264A7]"
-                    style={{ borderColor: COLORS.borderStrong }}
-                  />
-                  <p className="mt-1 text-[10px]" style={{ color: COLORS.inkFaint }}>
-                    The grader reports which of these an answer covered, which is what turns a suggested
-                    score into a breakdown you can check.
-                  </p>
-                </div>
-              </>
-            )}
+// ---------------------------------------------------------------------------
+// The sticky Exam Builder
+// ---------------------------------------------------------------------------
 
-            {active.type === "image_upload" && (
-              <div
-                className="flex items-start gap-2 rounded border px-3 py-2.5 text-xs"
-                style={{ borderColor: COLORS.accentBorder, backgroundColor: COLORS.accentSoft, color: COLORS.accentDark }}
+/**
+ * Quota rows.
+ *
+ * The three types the house standard is defined over always show a target,
+ * because that is the shape an examiner is working towards. Anything else on
+ * the paper — multi-select, handwritten — is counted under "other" rather
+ * than hidden, so the per-type numbers always add up to the total. A
+ * breakdown that silently omits two of five types is worse than none.
+ */
+function QuotaRows({ tally, standardPaper }) {
+  const rows = Object.entries(STANDARD_MIX).map(([type, target]) => ({
+    type,
+    label: typeMeta(type).label,
+    have: tally[type] || 0,
+    target: standardPaper ? target : null,
+  }));
+
+  const other = (tally.multi_select || 0) + (tally.image_upload || 0);
+  if (other > 0) rows.push({ type: "other", label: "Other types", have: other, target: null });
+
+  return (
+    <ul className="space-y-1.5">
+      {rows.map(({ type, label, have, target }) => {
+        const met = target !== null && have === target;
+        const over = target !== null && have > target;
+        const tone = target === null ? null : met ? STATUS.good : over ? STATUS.critical : STATUS.warning;
+
+        return (
+          <li key={type}>
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-[11px]" style={{ color: COLORS.inkMuted }}>
+                {label}
+              </span>
+              <span
+                className="text-[11px] font-medium tabular-nums"
+                style={{ color: tone ? tone.text : COLORS.ink }}
               >
-                <ImageIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>
-                  Students photograph their working. Uploads are transcribed by OCR as a reading aid, but
-                  every handwritten answer is routed to an examiner regardless of how confident the
-                  transcript is.
-                </span>
+                {have}
+                {target !== null && <span style={{ color: COLORS.inkFaint }}> / {target}</span>}
+              </span>
+            </div>
+            {target !== null && (
+              <div
+                className="mt-1 h-1 w-full overflow-hidden rounded-full"
+                style={{ backgroundColor: tone ? tone.bg : "#EEE" }}
+              >
+                <div
+                  className="h-full rounded-full transition-[width] duration-300"
+                  style={{
+                    width: `${Math.min(100, (have / target) * 100)}%`,
+                    backgroundColor: tone ? tone.text : COLORS.accent,
+                  }}
+                />
               </div>
             )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
-            <div className="grid grid-cols-3 gap-3">
+/** The summary an examiner confirms before the paper goes out to students. */
+function PublishConfirmation({ settings, paper, tally, onBack, onConfirm, busy }) {
+  const totalMarks = paper.reduce((sum, q) => sum + (Number(q.marks) || 0), 0);
+  const fromBankCount = paper.filter((q) => q.kind === "bank").length;
+  const newCount = paper.length - fromBankCount;
+
+  const lines = [
+    ["Title", settings.title.trim() || "—"],
+    ["Subject", settings.subject.trim() || "—"],
+    ["Duration", `${settings.duration} minutes`],
+    ["Questions", `${paper.length} · ${totalMarks} marks`],
+    ["Sourced", `${fromBankCount} from the bank, ${newCount} newly written`],
+    ["Shape", settings.standardPaper ? `Standard ${STANDARD_SIZE} (${STANDARD_MIX.mcq}/${STANDARD_MIX.short_answer}/${STANDARD_MIX.long_answer})` : "Free-form"],
+    ["Negative marking", settings.negativeMarking ? `On · ${settings.multiSelectScoring.replace(/_/g, " ")}` : "Off"],
+    ["Flag for review above", `${settings.reviewThreshold} suspicion`],
+  ];
+
+  return (
+    <div className="space-y-3">
+      <div
+        className="rounded border px-3 py-2.5"
+        style={{ borderColor: COLORS.accentBorder, backgroundColor: COLORS.accentSoft }}
+      >
+        <p className="text-xs font-semibold" style={{ color: COLORS.accentDark }}>
+          Publish this exam?
+        </p>
+        <p className="mt-0.5 text-[11px]" style={{ color: COLORS.accentDark }}>
+          It becomes visible to every student straight away. You can withdraw it from the Publish tab
+          until someone starts sitting it.
+        </p>
+      </div>
+
+      <dl className="space-y-1.5">
+        {lines.map(([label, value]) => (
+          <div key={label} className="flex items-baseline justify-between gap-3">
+            <dt className="text-[11px] shrink-0" style={{ color: COLORS.inkMuted }}>
+              {label}
+            </dt>
+            <dd className="text-[11px] text-right font-medium">{value}</dd>
+          </div>
+        ))}
+      </dl>
+
+      <div className="border-t pt-2.5" style={{ borderColor: COLORS.border }}>
+        <QuotaRows tally={tally} standardPaper={settings.standardPaper} />
+      </div>
+
+      <div className="flex gap-2">
+        <Button variant="secondary" className="flex-1" onClick={onBack} disabled={busy}>
+          Back
+        </Button>
+        <Button variant="primary" className="flex-1" onClick={onConfirm} disabled={busy}>
+          {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+          Publish
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The right-hand column: quota, the paper itself, the configuration form and
+ * the publish action, in that order.
+ *
+ * Sticky because assembling a paper means scrolling a long bank on the left
+ * while watching the count on the right. A tracker that scrolls away is a
+ * tracker you stop consulting, and the whole point of the quota is that it is
+ * visible while you pick.
+ */
+function ExamBuilderPanel({
+  settings,
+  setSettings,
+  paper,
+  subjects,
+  onRemove,
+  onClear,
+  onSelectDraft,
+  busy,
+  confirming,
+  setConfirming,
+  onSave,
+}) {
+  const set = (changes) => setSettings((s) => ({ ...s, ...changes }));
+
+  const tally = useMemo(() => {
+    const counts = { mcq: 0, multi_select: 0, short_answer: 0, long_answer: 0, image_upload: 0 };
+    for (const q of paper) if (q.type in counts) counts[q.type] += 1;
+    return counts;
+  }, [paper]);
+
+  const totalMarks = paper.reduce((sum, q) => sum + (Number(q.marks) || 0), 0);
+
+  // What the server actually enforces, checked here so the button and the
+  // endpoint agree. A standard paper is exactly twenty questions carrying at
+  // least one of each of the three types; 12/5/3 is the reference mix the
+  // quota rows aim at, not a requirement. Gating on the exact split made this
+  // screen refuse papers the Publish tab would happily accept — two panels in
+  // one app disagreeing about the same paper.
+  const missingTypes = Object.keys(STANDARD_MIX).filter((t) => (tally[t] || 0) < 1);
+  const complete = settings.standardPaper
+    ? paper.length === STANDARD_SIZE && missingTypes.length === 0
+    : paper.length >= MINIMUM_SIZE;
+
+  const sizeTone = complete
+    ? STATUS.good
+    : paper.length > STANDARD_SIZE && settings.standardPaper
+      ? STATUS.critical
+      : STATUS.warning;
+
+  return (
+    <div className="lg:sticky lg:top-[76px]">
+      <Panel
+        title="Exam builder"
+        subtitle={`${paper.length} selected · ${totalMarks} marks`}
+        action={
+          paper.length > 0 && !confirming ? (
+            <Button variant="ghost" onClick={onClear}>
+              Clear
+            </Button>
+          ) : null
+        }
+        bodyClass="p-0"
+      >
+        {/* ---- quota ---- */}
+        <div className="border-b p-3.5" style={{ borderColor: COLORS.border }}>
+          <div className="mb-1.5 flex items-baseline justify-between">
+            <span className="text-[11px]" style={{ color: COLORS.inkMuted }}>
+              {settings.standardPaper ? "Standard paper" : "Paper length"}
+            </span>
+            <span className="text-lg font-semibold tabular-nums" style={{ color: sizeTone.text }}>
+              {paper.length}
+              <span className="text-xs font-normal" style={{ color: COLORS.inkFaint }}>
+                {" "}
+                / {settings.standardPaper ? STANDARD_SIZE : MINIMUM_SIZE}
+              </span>
+            </span>
+          </div>
+          <div className="h-1.5 w-full overflow-hidden rounded-full" style={{ backgroundColor: sizeTone.bg }}>
+            <div
+              className="h-full rounded-full transition-[width] duration-300"
+              style={{
+                width: `${Math.min(100, (paper.length / (settings.standardPaper ? STANDARD_SIZE : MINIMUM_SIZE)) * 100)}%`,
+                backgroundColor: sizeTone.text,
+              }}
+            />
+          </div>
+
+          <div className="mt-3">
+            <QuotaRows tally={tally} standardPaper={settings.standardPaper} />
+          </div>
+
+          {!complete && (
+            <p className="mt-2.5 text-[10px]" style={{ color: COLORS.inkMuted }}>
+              {!settings.standardPaper
+                ? `At least ${MINIMUM_SIZE} questions are needed to publish.`
+                : paper.length !== STANDARD_SIZE
+                  ? `A standard paper is exactly ${STANDARD_SIZE} questions — you have ${paper.length}.`
+                  : `Add at least one ${missingTypes.map((t) => typeMeta(t).label.toLowerCase()).join(" and one ")} question.`}
+            </p>
+          )}
+
+          {settings.standardPaper && (
+            <p className="mt-1 text-[10px]" style={{ color: COLORS.inkFaint }}>
+              The per-type numbers above are the reference mix. Publishing needs the total and at
+              least one of each type, not the exact split.
+            </p>
+          )}
+        </div>
+
+        {confirming && !complete ? (
+          <div className="p-3.5">
+            <div
+              className="rounded border px-3 py-2.5 text-[11px]"
+              style={{ borderColor: STATUS.warning.border, backgroundColor: STATUS.warning.bg, color: STATUS.warning.text }}
+            >
+              The paper changed and no longer meets the rules for publishing, so this summary is out
+              of date.
+            </div>
+            <Button variant="secondary" className="mt-2.5 w-full" onClick={() => setConfirming(false)}>
+              Back to the builder
+            </Button>
+          </div>
+        ) : confirming ? (
+          <div className="p-3.5">
+            <PublishConfirmation
+              settings={settings}
+              paper={paper}
+              tally={tally}
+              busy={!!busy}
+              onBack={() => setConfirming(false)}
+              onConfirm={() => onSave({ publish: true })}
+            />
+          </div>
+        ) : (
+          <>
+            {/* ---- the selected questions ---- */}
+            <div className="border-b" style={{ borderColor: COLORS.border }}>
+              {paper.length === 0 ? (
+                <p className="px-4 py-8 text-center text-xs" style={{ color: COLORS.inkFaint }}>
+                  Add questions from the bank on the left, or write new ones.
+                </p>
+              ) : (
+                <ul className="max-h-[280px] overflow-y-auto">
+                  {paper.map((q, index) => {
+                    const key = q.kind === "bank" ? `b${q.id}` : `d${q.localId}`;
+                    const Icon = typeMeta(q.type).icon;
+                    return (
+                      <li
+                        key={key}
+                        className="flex items-start gap-2 border-b px-3 py-2 last:border-b-0"
+                        style={{ borderColor: COLORS.border }}
+                      >
+                        <span
+                          className="mt-0.5 w-4 shrink-0 text-[10px] tabular-nums"
+                          style={{ color: COLORS.inkFaint }}
+                        >
+                          {index + 1}
+                        </span>
+                        <button
+                          onClick={() => q.kind === "draft" && onSelectDraft(q)}
+                          className="min-w-0 flex-1 text-left"
+                          disabled={q.kind === "bank"}
+                        >
+                          <span className="flex items-center gap-1.5">
+                            <Icon className="h-3 w-3 shrink-0" style={{ color: COLORS.inkMuted }} aria-hidden="true" />
+                            <span className="text-[9px]" style={{ color: q.kind === "draft" ? COLORS.accent : COLORS.inkFaint }}>
+                              {q.kind === "draft" ? "new" : "bank"}
+                            </span>
+                            <span className="ml-auto text-[10px] tabular-nums" style={{ color: COLORS.inkFaint }}>
+                              {q.marks}m
+                            </span>
+                          </span>
+                          <span className="mt-0.5 line-clamp-2 block text-[11px]">
+                            {q.prompt || <span style={{ color: COLORS.inkFaint }}>Untitled question</span>}
+                          </span>
+                        </button>
+                        <button
+                          onClick={() => onRemove(q)}
+                          className="mt-0.5 rounded p-0.5 hover:bg-[#F0F0F0]"
+                          aria-label={`Remove question ${index + 1}`}
+                        >
+                          <X className="h-3.5 w-3.5" style={{ color: COLORS.inkFaint }} />
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+
+            {/* ---- configuration ---- */}
+            <div className="space-y-3 p-3.5">
               <div>
-                <label className="mb-1 block text-[11px] font-medium" htmlFor="q-marks">
-                  Marks
+                <label className="mb-1 block text-[11px] font-medium" htmlFor="e-title">
+                  Title
                 </label>
                 <input
-                  id="q-marks"
+                  id="e-title"
+                  value={settings.title}
+                  onChange={(e) => set({ title: e.target.value })}
+                  placeholder="Data Structures — Mid-term"
+                  className="w-full rounded border px-2 py-1.5 text-xs outline-none focus:border-[#6264A7]"
+                  style={{ borderColor: COLORS.borderStrong }}
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium" htmlFor="e-subject">
+                    Subject
+                  </label>
+                  {/* A closed dropdown of the subjects the bank actually
+                      holds. An exam covers one subject and its questions come
+                      from that subject's bank, so a free-text subject could
+                      only ever produce an exam with nothing to put in it. */}
+                  <select
+                    id="e-subject"
+                    value={settings.subject}
+                    onChange={(e) => set({ subject: e.target.value })}
+                    className="w-full rounded border px-2 py-1.5 text-xs outline-none focus:border-[#6264A7]"
+                    style={{ borderColor: COLORS.borderStrong }}
+                  >
+                    <option value="">
+                      {subjects.length ? "Choose a subject…" : "No subjects in the bank"}
+                    </option>
+                    {subjects.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium" htmlFor="e-duration">
+                    Duration (min)
+                  </label>
+                  <input
+                    id="e-duration"
+                    type="number"
+                    min={1}
+                    value={settings.duration}
+                    onChange={(e) => set({ duration: e.target.value })}
+                    className="w-full rounded border px-2 py-1.5 text-xs tabular-nums outline-none focus:border-[#6264A7]"
+                    style={{ borderColor: COLORS.borderStrong }}
+                  />
+                </div>
+              </div>
+
+              <label
+                className="flex cursor-pointer items-start gap-2 rounded border px-2.5 py-2"
+                style={{
+                  borderColor: settings.standardPaper ? COLORS.accentBorder : COLORS.border,
+                  backgroundColor: settings.standardPaper ? COLORS.accentSoft : "#FFFFFF",
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={settings.standardPaper}
+                  onChange={(e) => set({ standardPaper: e.target.checked })}
+                  className="mt-0.5 h-3.5 w-3.5 accent-[#6264A7]"
+                />
+                <span>
+                  <span className="block text-[11px] font-medium">Standard paper</span>
+                  <span className="block text-[10px]" style={{ color: COLORS.inkMuted }}>
+                    Exactly {STANDARD_SIZE} in a {STANDARD_MIX.mcq}/{STANDARD_MIX.short_answer}/
+                    {STANDARD_MIX.long_answer} mix, enforced at publish.
+                  </span>
+                </span>
+              </label>
+
+              <label
+                className="flex cursor-pointer items-start gap-2 rounded border px-2.5 py-2"
+                style={{
+                  borderColor: settings.negativeMarking ? COLORS.accentBorder : COLORS.border,
+                  backgroundColor: settings.negativeMarking ? COLORS.accentSoft : "#FFFFFF",
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={settings.negativeMarking}
+                  onChange={(e) => set({ negativeMarking: e.target.checked })}
+                  className="mt-0.5 h-3.5 w-3.5 accent-[#6264A7]"
+                />
+                <span>
+                  <span className="block text-[11px] font-medium">Negative marking</span>
+                  <span className="block text-[10px]" style={{ color: COLORS.inkMuted }}>
+                    Wrong options lose their penalty. Unattempted questions never do.
+                  </span>
+                </span>
+              </label>
+
+              {settings.negativeMarking && (
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium" htmlFor="e-multi">
+                    Multi-select scoring
+                  </label>
+                  <select
+                    id="e-multi"
+                    value={settings.multiSelectScoring}
+                    onChange={(e) => set({ multiSelectScoring: e.target.value })}
+                    className="w-full rounded border px-2 py-1.5 text-xs outline-none focus:border-[#6264A7]"
+                    style={{ borderColor: COLORS.borderStrong }}
+                  >
+                    <option value="all_or_nothing">All or nothing</option>
+                    <option value="partial_credit">Partial credit</option>
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <label className="mb-1 block text-[11px] font-medium" htmlFor="e-threshold">
+                  Flag for review above
+                  <span className="ml-1 font-normal" style={{ color: COLORS.inkFaint }}>
+                    standard is 40
+                  </span>
+                </label>
+                <input
+                  id="e-threshold"
                   type="number"
                   min={0}
-                  step={0.5}
-                  value={active.marks}
-                  onChange={(e) => patch({ marks: e.target.value })}
+                  max={100}
+                  value={settings.reviewThreshold}
+                  onChange={(e) => set({ reviewThreshold: e.target.value })}
                   className="w-full rounded border px-2 py-1.5 text-xs tabular-nums outline-none focus:border-[#6264A7]"
                   style={{ borderColor: COLORS.borderStrong }}
                 />
               </div>
-              {OPTION_TYPES.includes(active.type) && (
-                <div>
-                  <label className="mb-1 block text-[11px] font-medium" htmlFor="q-negative">
-                    Negative marks
-                  </label>
-                  <input
-                    id="q-negative"
-                    type="number"
-                    min={0}
-                    step={0.25}
-                    value={active.negative}
-                    onChange={(e) => patch({ negative: e.target.value })}
-                    className="w-full rounded border px-2 py-1.5 text-xs tabular-nums outline-none focus:border-[#6264A7]"
-                    style={{ borderColor: COLORS.borderStrong }}
-                  />
-                </div>
-              )}
-              {TEXT_TYPES.includes(active.type) && (
-                <div>
-                  <label className="mb-1 block text-[11px] font-medium" htmlFor="q-words">
-                    Word limit
-                  </label>
-                  <input
-                    id="q-words"
-                    type="number"
-                    min={0}
-                    value={active.wordLimit ?? ""}
-                    onChange={(e) => patch({ wordLimit: e.target.value ? Number(e.target.value) : null })}
-                    placeholder="none"
-                    className="w-full rounded border px-2 py-1.5 text-xs tabular-nums outline-none focus:border-[#6264A7]"
-                    style={{ borderColor: COLORS.borderStrong }}
-                  />
-                </div>
-              )}
+
+              <div className="flex gap-2 pt-1">
+                <Button
+                  variant="secondary"
+                  className="flex-1"
+                  onClick={() => onSave({ publish: false })}
+                  disabled={!!busy || paper.length === 0}
+                >
+                  {busy === "saving" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null} Save draft
+                </Button>
+                <Button
+                  variant="primary"
+                  className="flex-1"
+                  onClick={() => setConfirming(true)}
+                  disabled={!!busy || !complete}
+                  title={
+                    complete
+                      ? undefined
+                      : settings.standardPaper && paper.length === STANDARD_SIZE
+                        ? `A standard paper needs at least one ${missingTypes.map((t) => typeMeta(t).label.toLowerCase()).join(" and one ")} question.`
+                        : `The paper is ${paper.length} of ${settings.standardPaper ? STANDARD_SIZE : MINIMUM_SIZE} questions.`
+                  }
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" /> Publish
+                </Button>
+              </div>
             </div>
-          </div>
-        </Panel>
-      ) : (
-        <Panel>
-          <div className="px-4 py-16 text-center">
-            <FileText className="mx-auto h-8 w-8" style={{ color: COLORS.inkFaint }} aria-hidden="true" />
-            <p className="mt-2 text-xs" style={{ color: COLORS.inkMuted }}>
-              Add a question to start building the paper.
-            </p>
-          </div>
-        </Panel>
-      )}
+          </>
+        )}
+      </Panel>
     </div>
   );
 }
 
-// ---------------------------------------------------------------------------
-// Document upload
 // ---------------------------------------------------------------------------
 
 /**
- * Not built.
- *
- * Parsing a PDF or DOCX into questions needs a backend endpoint that does not
- * exist — there is no document parser in the API. Showing a drag-and-drop that
- * appears to work and quietly produces nothing would be worse than saying so,
- * so this tab states the position and points at the builder that does work.
+ * Rendered inside the examiner dashboard as its "Create exam" tab, so writing
+ * a paper is part of the portal rather than a screen the portal hands you off
+ * to. `embedded` is the default for that reason.
  */
-function DocumentUpload({ onUseBuilder }) {
-  return (
-    <Panel title="Document upload">
-      <div
-        className="flex flex-col items-center justify-center rounded-lg border-2 border-dashed px-4 py-10 text-center"
-        style={{ borderColor: COLORS.borderStrong, backgroundColor: "#FAFAFA" }}
-      >
-        <FileUp className="h-7 w-7" style={{ color: COLORS.inkFaint }} aria-hidden="true" />
-        <p className="mt-2 text-xs font-medium">Importing from PDF or DOCX is not available yet</p>
-        <p className="mt-1 max-w-md text-[11px]" style={{ color: COLORS.inkMuted }}>
-          The parser that turns a question paper into structured questions has not been built. Until it
-          is, questions are authored in the manual builder — which also lets you set the model answer
-          and key concepts the AI grader marks against.
-        </p>
-        <Button variant="secondary" className="mt-3" onClick={onUseBuilder}>
-          <Plus className="h-3.5 w-3.5" /> Use the manual builder
-        </Button>
-      </div>
-    </Panel>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Settings
-// ---------------------------------------------------------------------------
-
-function ExamSettings({ settings, setSettings }) {
-  const set = (changes) => setSettings((s) => ({ ...s, ...changes }));
-
-  const field = (id, label, type, key, extra = {}) => (
-    <div>
-      <label className="mb-1 block text-[11px] font-medium" htmlFor={id}>
-        {label}
-      </label>
-      <input
-        id={id}
-        type={type}
-        value={settings[key]}
-        onChange={(e) => set({ [key]: e.target.value })}
-        className={`w-full rounded border px-2 py-1.5 text-xs outline-none focus:border-[#6264A7] ${type === "number" ? "tabular-nums" : ""}`}
-        style={{ borderColor: COLORS.borderStrong }}
-        {...extra}
-      />
-    </div>
-  );
-
-  return (
-    <Panel title="Exam settings" subtitle="Applies to the whole paper">
-      <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-        {field("e-title", "Title", "text", "title")}
-        {field("e-subject", "Subject", "text", "subject")}
-        {field("e-duration", "Duration (minutes)", "number", "duration", { min: 1 })}
-        {field("e-threshold", "Flag for review above", "number", "reviewThreshold", { min: 0, max: 100 })}
-      </div>
-
-      <div className="mt-4 grid gap-3 md:grid-cols-2">
-        <label
-          className="flex cursor-pointer items-start gap-2.5 rounded border px-3 py-2.5"
-          style={{
-            borderColor: settings.negativeMarking ? COLORS.accentBorder : COLORS.border,
-            backgroundColor: settings.negativeMarking ? COLORS.accentSoft : "#FFFFFF",
-          }}
-        >
-          <input
-            type="checkbox"
-            checked={settings.negativeMarking}
-            onChange={(e) => set({ negativeMarking: e.target.checked })}
-            className="mt-0.5 h-3.5 w-3.5 accent-[#6264A7]"
-          />
-          <span>
-            <span className="block text-xs font-medium">Negative marking</span>
-            <span className="block text-[10px]" style={{ color: COLORS.inkMuted }}>
-              Deducts the per-question penalty for a wrong option. Unattempted questions are never
-              penalised.
-            </span>
-          </span>
-        </label>
-
-        <div
-          className="flex items-start gap-2.5 rounded border px-3 py-2.5"
-          style={{ borderColor: COLORS.border }}
-        >
-          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" style={{ color: COLORS.inkFaint }} aria-hidden="true" />
-          <span>
-            <span className="block text-xs font-medium">Randomised papers</span>
-            <span className="block text-[10px]" style={{ color: COLORS.inkMuted }}>
-              Per-student question selection needs selection rules rather than a fixed list, so it is
-              configured on the exam after creation.
-            </span>
-          </span>
-        </div>
-      </div>
-
-      {settings.negativeMarking && (
-        <div className="mt-3">
-          <label className="mb-1 block text-[11px] font-medium" htmlFor="e-multi">
-            Multi-select scoring
-          </label>
-          <select
-            id="e-multi"
-            value={settings.multiSelectScoring}
-            onChange={(e) => set({ multiSelectScoring: e.target.value })}
-            className="rounded border px-2 py-1.5 text-xs outline-none focus:border-[#6264A7]"
-            style={{ borderColor: COLORS.borderStrong }}
-          >
-            <option value="all_or_nothing">All or nothing — every correct option, no extras</option>
-            <option value="partial_credit">Partial credit — (correct − incorrect) ÷ total</option>
-          </select>
-        </div>
-      )}
-    </Panel>
-  );
-}
-
-// ---------------------------------------------------------------------------
-
-export default function ExamCreationWorkspace({ onCancel, onCreated }) {
-  const [tab, setTab] = useState("manual");
+export default function ExamCreationWorkspace({ onCreated, onCancel }) {
+  const [mode, setMode] = useState("bank");
   const [settings, setSettings] = useState({
     title: "",
     subject: "",
     duration: 60,
     reviewThreshold: 40,
+    standardPaper: true,
     negativeMarking: false,
     multiSelectScoring: "all_or_nothing",
   });
-  const [questions, setQuestions] = useState([]);
-  const [activeId, setActiveId] = useState(null);
+  const [paper, setPaper] = useState([]);
+  const [activeDraftId, setActiveDraftId] = useState(null);
+  const [subjects, setSubjects] = useState([]);
   const [busy, setBusy] = useState(null);
+  const [confirming, setConfirming] = useState(false);
   const [notice, setNotice] = useState(null);
 
   /**
-   * Create the questions, the exam, attach, and optionally publish.
+   * What a previous save attempt already wrote to the server.
    *
-   * Questions first: the exam needs their ids to attach them, and an exam
-   * created with nothing on it is refused at publish anyway.
+   * Creating a paper is four calls and any of them can fail. Without this, a
+   * failure on question seventeen meant the next attempt re-POSTed the first
+   * sixteen, littering the bank with duplicates every time — and a 409 from
+   * publish left the exam behind as a draft while the retry created a second
+   * one. Both are remembered so a retry resumes instead of starting over.
+   *
+   * A ref, not state: nothing renders it, and it must survive the re-render
+   * that setNotice triggers between attempts.
    */
+  const written = useRef({ questionIds: new Map(), examId: null });
+
+  useEffect(() => {
+    let cancelled = false;
+    // /questions/subjects rather than collecting them from a page of
+    // questions: the page caps at 100 and the bank is larger, so the old
+    // approach silently reported two of the four subjects and an examiner
+    // could not select the other two at all.
+    api
+      .get("/questions/subjects")
+      .then((data) => {
+        if (!cancelled) setSubjects(data || []);
+      })
+      .catch(() => {
+        // Leaves the dropdown empty rather than wrong; the panel says so.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const activeDraft = paper.find((q) => q.kind === "draft" && q.localId === activeDraftId) || null;
+
+  const addBank = (question, alreadyIn) =>
+    setPaper((current) =>
+      alreadyIn
+        ? current.filter((q) => !(q.kind === "bank" && q.id === question.id))
+        : [...current, fromBank(question)]
+    );
+
+  const bulkAdd = (items) =>
+    setPaper((current) => {
+      const have = new Set(current.filter((q) => q.kind === "bank").map((q) => q.id));
+      return [...current, ...items.filter((i) => !have.has(i.id))];
+    });
+
+  const addDraft = (type) => {
+    const draft = blankDraft(type, settings.subject);
+    setPaper((current) => [...current, draft]);
+    setActiveDraftId(draft.localId);
+    setMode("write");
+  };
+
+  const removeItem = (item) =>
+    setPaper((current) =>
+      current.filter((q) =>
+        item.kind === "bank"
+          ? !(q.kind === "bank" && q.id === item.id)
+          : !(q.kind === "draft" && q.localId === item.localId)
+      )
+    );
+
+  const patchDraft = (changes) =>
+    setPaper((current) =>
+      current.map((q) => (q.kind === "draft" && q.localId === activeDraftId ? { ...q, ...changes } : q))
+    );
+
   const save = async ({ publish }) => {
-    const problems = validate(settings, questions);
+    const problems = validate(settings, paper);
+    if (paper.length === 0) problems.push("Add at least one question.");
     if (problems.length) {
+      setConfirming(false);
       setNotice({ tone: STATUS.critical, text: problems[0], all: problems });
       return;
     }
@@ -610,26 +1422,48 @@ export default function ExamCreationWorkspace({ onCancel, onCreated }) {
     setNotice(null);
 
     try {
+      // Only drafts are created. Bank questions attach by the id they already
+      // have — re-posting them would duplicate the bank row. Drafts a previous
+      // attempt already created are reused for the same reason.
       const ids = [];
-      for (const [index, q] of questions.entries()) {
+      for (const [index, item] of paper.entries()) {
+        if (item.kind === "bank") {
+          ids.push(item.id);
+          continue;
+        }
+        const alreadyWritten = written.current.questionIds.get(item.localId);
+        if (alreadyWritten !== undefined) {
+          ids.push(alreadyWritten);
+          continue;
+        }
         try {
-          const created = await api.post("/questions", toQuestionPayload(q, settings.subject.trim()));
+          const created = await api.post("/questions", toQuestionPayload(item, settings.subject.trim()));
+          written.current.questionIds.set(item.localId, created.id);
           ids.push(created.id);
         } catch (error) {
-          // Name the question rather than reporting a bare 422 — the examiner
-          // has to know which of twenty to go and fix.
           throw new Error(`Question ${index + 1} was rejected: ${error.message}`);
         }
       }
 
-      const exam = await api.post("/exams", {
+      const examPayload = {
         title: settings.title.trim(),
         subject: settings.subject.trim(),
         duration_minutes: Number(settings.duration),
+        standard_paper: settings.standardPaper,
         negative_marking_enabled: settings.negativeMarking,
         multi_select_scoring: settings.multiSelectScoring,
         review_suspicion_threshold: Number(settings.reviewThreshold),
-      });
+      };
+
+      let exam;
+      if (written.current.examId !== null) {
+        // A previous attempt got this far. Update it rather than creating a
+        // second exam with the same questions.
+        exam = await api.put(`/exams/${written.current.examId}`, examPayload);
+      } else {
+        exam = await api.post("/exams", examPayload);
+        written.current.examId = exam.id;
+      }
 
       await api.put(`/exams/${exam.id}/questions`, {
         questions: ids.map((question_id, order_index) => ({ question_id, order_index })),
@@ -637,123 +1471,173 @@ export default function ExamCreationWorkspace({ onCancel, onCreated }) {
 
       if (publish) await api.post(`/exams/${exam.id}/publish`);
 
+      setConfirming(false);
       setNotice({
         tone: STATUS.good,
         text: publish
           ? `"${exam.title}" is published and visible to students.`
-          : `"${exam.title}" saved as a draft with ${ids.length} question${ids.length === 1 ? "" : "s"}.`,
+          : `"${exam.title}" saved as a draft with ${ids.length} question${ids.length === 1 ? "" : "s"}. Keep editing — saving again updates the same draft.`,
       });
+
+      if (publish) {
+        // Finished work. Reset the bench and forget what was written, so the
+        // next paper starts clean rather than resuming into this exam.
+        written.current = { questionIds: new Map(), examId: null };
+        setPaper([]);
+        setActiveDraftId(null);
+        setSettings((current) => ({ ...current, title: "" }));
+      }
+      // A draft is a checkpoint, not a finish. The paper stays on screen and
+      // written.current keeps the exam id, so the next save updates the same
+      // draft rather than creating a second one — there is no screen for
+      // reopening a draft, so clearing here would strand the work.
       onCreated?.(exam);
     } catch (error) {
-      setNotice({ tone: STATUS.critical, text: error.message });
+      setConfirming(false);
+      // written.current is deliberately kept: the next attempt resumes from
+      // whatever this one managed to create.
+      setNotice({
+        tone: STATUS.critical,
+        text:
+          written.current.examId !== null
+            ? `${error.message} The exam exists as a draft — trying again will update it rather than create a second one.`
+            : error.message,
+      });
     } finally {
       setBusy(null);
     }
   };
 
   return (
-    <div className="min-h-screen" style={{ backgroundColor: COLORS.canvas, color: COLORS.ink }}>
-      <header className="sticky top-0 z-10 border-b bg-white" style={{ borderColor: COLORS.border }}>
-        <div className="mx-auto flex max-w-[1280px] items-center justify-between gap-4 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-2.5">
-            <div
-              className="flex h-8 w-8 items-center justify-center rounded-lg border"
-              style={{ backgroundColor: COLORS.accentSoft, borderColor: COLORS.accentBorder }}
-            >
-              <Settings2 className="h-4 w-4" style={{ color: COLORS.accent }} />
-            </div>
-            <div>
-              <p className="text-sm font-semibold leading-tight">New exam</p>
-              <p className="text-[11px] leading-tight" style={{ color: COLORS.inkMuted }}>
-                Draft · not visible to students
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            <Button variant="secondary" onClick={onCancel} disabled={!!busy}>
-              Cancel
-            </Button>
-            <Button variant="secondary" onClick={() => save({ publish: false })} disabled={!!busy}>
-              {busy === "saving" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null} Save draft
-            </Button>
-            <Button variant="primary" onClick={() => save({ publish: true })} disabled={!!busy}>
-              {busy === "publishing" ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <CheckCircle2 className="h-3.5 w-3.5" />
-              )}
-              Publish exam
-            </Button>
-          </div>
+    <div className="space-y-3">
+      {notice && (
+        <div
+          className="flex items-start gap-2 rounded-lg border px-3 py-2 text-xs"
+          style={{ borderColor: notice.tone.border, backgroundColor: notice.tone.bg, color: notice.tone.text }}
+          role="status"
+        >
+          <span className="flex-1">
+            {notice.text}
+            {notice.all && notice.all.length > 1 && (
+              <ul className="mt-1 list-disc pl-4">
+                {notice.all.slice(1).map((p) => (
+                  <li key={p}>{p}</li>
+                ))}
+              </ul>
+            )}
+          </span>
+          <button onClick={() => setNotice(null)} className="rounded p-0.5" aria-label="Dismiss">
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
+      )}
 
-        <div className="mx-auto max-w-[1280px] px-4 sm:px-6">
-          <nav className="flex gap-1" role="tablist">
+      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,380px)]">
+        {/* ---- left: where questions come from ---- */}
+        <div className="space-y-3">
+          <div className="flex items-center gap-1">
             {[
-              { key: "manual", label: "Manual question builder", icon: Plus },
-              { key: "upload", label: "Document upload", icon: FileUp },
-            ].map(({ key, label, icon: Icon }) => (
+              { key: "bank", label: "Question bank", icon: Library },
+              { key: "write", label: "Write a question", icon: Plus },
+              { key: "upload", label: "Document upload", icon: FileUp, soon: true },
+            ].map(({ key, label, icon: Icon, soon }) => (
               <button
                 key={key}
-                role="tab"
-                aria-selected={tab === key}
-                onClick={() => setTab(key)}
-                className="flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors"
+                onClick={() => setMode(key)}
+                className="flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-[11px] font-medium transition-colors"
                 style={{
-                  borderColor: tab === key ? COLORS.accent : "transparent",
-                  color: tab === key ? COLORS.accentDark : COLORS.inkMuted,
+                  borderColor: mode === key ? COLORS.accent : COLORS.borderStrong,
+                  backgroundColor: mode === key ? COLORS.accentSoft : "#FFFFFF",
+                  color: mode === key ? COLORS.accentDark : COLORS.inkMuted,
                 }}
               >
                 <Icon className="h-3.5 w-3.5" aria-hidden="true" />
                 {label}
-                {key === "upload" && (
-                  <Badge tone={{ ...STATUS.neutral, key: "neutral" }} icon={false} className="ml-1">
+                {soon && (
+                  <Badge tone={{ ...STATUS.neutral, key: "neutral" }} icon={false}>
                     soon
                   </Badge>
                 )}
               </button>
             ))}
-          </nav>
+            {onCancel && (
+              <Button variant="ghost" className="ml-auto" onClick={onCancel}>
+                Discard
+              </Button>
+            )}
+          </div>
+
+          {mode === "bank" && (
+            // aria-hidden + pointer-events while confirming: the summary on the
+            // right describes the paper as it stands, and letting the bank keep
+            // changing it behind the confirmation is how a summary goes stale.
+            <div
+              className={confirming ? "pointer-events-none opacity-50" : undefined}
+              aria-hidden={confirming || undefined}
+            >
+              <QuestionBank
+                settings={settings}
+                paper={paper}
+                onAdd={addBank}
+                onBulkAdd={bulkAdd}
+                onNotice={setNotice}
+              />
+            </div>
+          )}
+
+          {mode === "write" && (
+            <QuestionEditor
+              draft={activeDraft}
+              onPatch={patchDraft}
+              onRemove={() => {
+                if (activeDraft) removeItem(activeDraft);
+                setActiveDraftId(null);
+              }}
+              onAddNew={addDraft}
+            />
+          )}
+
+          {mode === "upload" && (
+            <Panel title="Document upload">
+              <div
+                className="flex flex-col items-center justify-center rounded-lg border-2 border-dashed px-4 py-10 text-center"
+                style={{ borderColor: COLORS.borderStrong, backgroundColor: "#FAFAFA" }}
+              >
+                <FileUp className="h-7 w-7" style={{ color: COLORS.inkFaint }} aria-hidden="true" />
+                <p className="mt-2 text-xs font-medium">Importing from PDF or DOCX is not available yet</p>
+                <p className="mt-1 max-w-md text-[11px]" style={{ color: COLORS.inkMuted }}>
+                  The parser that turns a question paper into structured questions has not been built.
+                  Until it is, reuse questions from the bank or write them here.
+                </p>
+                <Button variant="secondary" className="mt-3" onClick={() => setMode("bank")}>
+                  <Library className="h-3.5 w-3.5" /> Browse the bank
+                </Button>
+              </div>
+            </Panel>
+          )}
         </div>
 
-        {notice && (
-          <div
-            className="border-t px-4 py-2 text-xs"
-            style={{ borderColor: notice.tone.border, backgroundColor: notice.tone.bg, color: notice.tone.text }}
-            role="status"
-          >
-            <div className="mx-auto flex max-w-[1280px] items-start gap-2">
-              <span className="flex-1">
-                {notice.text}
-                {notice.all && notice.all.length > 1 && (
-                  <ul className="mt-1 list-disc pl-4">
-                    {notice.all.slice(1).map((p) => (
-                      <li key={p}>{p}</li>
-                    ))}
-                  </ul>
-                )}
-              </span>
-              <button onClick={() => setNotice(null)} className="rounded p-0.5" aria-label="Dismiss">
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-        )}
-      </header>
-
-      <main className="mx-auto max-w-[1280px] space-y-4 px-4 py-5 sm:px-6">
-        <ExamSettings settings={settings} setSettings={setSettings} />
-        {tab === "manual" ? (
-          <ManualBuilder
-            questions={questions}
-            setQuestions={setQuestions}
-            activeId={activeId}
-            setActiveId={setActiveId}
-          />
-        ) : (
-          <DocumentUpload onUseBuilder={() => setTab("manual")} />
-        )}
-      </main>
+        {/* ---- right: the sticky builder ---- */}
+        <ExamBuilderPanel
+          settings={settings}
+          setSettings={setSettings}
+          paper={paper}
+          subjects={subjects}
+          onRemove={removeItem}
+          onClear={() => {
+            setPaper([]);
+            setActiveDraftId(null);
+          }}
+          onSelectDraft={(q) => {
+            setActiveDraftId(q.localId);
+            setMode("write");
+          }}
+          busy={busy}
+          confirming={confirming}
+          setConfirming={setConfirming}
+          onSave={save}
+        />
+      </div>
     </div>
   );
 }

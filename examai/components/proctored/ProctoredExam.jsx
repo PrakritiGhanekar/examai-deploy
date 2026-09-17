@@ -38,6 +38,7 @@ import {
   Maximize,
   ScanFace,
   Send,
+  ShieldAlert,
   ShieldCheck,
   Upload,
   Users,
@@ -45,6 +46,7 @@ import {
   X,
 } from "lucide-react";
 
+import { errorDetail } from "../../lib/api";
 import { PROCTOR_STATUS } from "../../lib/mockData";
 import { COLORS, STATUS, formatClock } from "../../lib/theme";
 import { useProctorSession } from "../../lib/proctoring/useProctorSession";
@@ -309,6 +311,18 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
 
     (async () => {
       try {
+        // Admission first. /start issues the exam token and stashes it in an
+        // httpOnly cookie, and its failure — window closed, not enrolled — is
+        // the one the candidate should see *before* the exam chrome appears.
+        // The other routes would auto-issue a token on demand, but then the
+        // first thing a shut-out candidate meets is a save error.
+        const admission = await fetch(`/api/exams/${examId}/start`, { method: "POST" });
+        if (!admission.ok) {
+          const body = await admission.json().catch(() => null);
+          if (!cancelled) setLoadError(errorDetail(body, "You could not be admitted to this exam."));
+          return;
+        }
+
         // Consent before the camera, not after. The backend refuses to open a
         // proctoring socket for a sitting with no consent recorded.
         await fetch(`/api/exams/${examId}/proctoring-consent`, {
@@ -321,7 +335,7 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
         const data = await res.json();
         if (cancelled) return;
         if (!res.ok) {
-          setLoadError(data?.detail || "This exam could not be opened.");
+          setLoadError(errorDetail(data, "This exam could not be opened."));
           return;
         }
         setPaper(data);
@@ -345,6 +359,8 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
         // is opened. Everything else — face presence, gaze, connection — comes
         // from the hook, so the indicators still animate.
         suspicionScore: PROCTOR_STATUS.suspicion_score,
+        violations: PROCTOR_STATUS.violations,
+        maxViolations: PROCTOR_STATUS.max_violations,
         warningsIssued: PROCTOR_STATUS.warnings_issued,
         maxWarnings: PROCTOR_STATUS.max_warnings,
         message: PROCTOR_STATUS.message,
@@ -382,7 +398,7 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
           // The word-limit refusal and the time-up 409 both arrive here, and
           // both are written to be shown to the candidate as-is.
           setSaveState("error");
-          setSaveError(ack?.detail || "That answer could not be saved.");
+          setSaveError(errorDetail(ack, "That answer could not be saved."));
           return;
         }
         setSaveError(null);
@@ -436,7 +452,7 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
       });
       const out = await res.json();
       if (!res.ok) {
-        setSaveError(out?.detail || "That image could not be uploaded.");
+        setSaveError(errorDetail(out, "That image could not be uploaded."));
         return;
       }
       setAnswers((current) => ({
@@ -467,7 +483,7 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
       const res = await fetch(`/api/exams/${examId}/submit`, { method: "POST" });
       const out = await res.json();
       if (!res.ok && res.status !== 409) {
-        setSaveError(out?.detail || "The paper could not be submitted.");
+        setSaveError(errorDetail(out, "The paper could not be submitted."));
         setSubmitting(false);
         return;
       }
@@ -582,17 +598,27 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
         {showWarning && (
           <div
             className="flex items-center gap-2 border-t px-4 py-2 text-xs"
-            style={{
-              borderColor: STATUS.warning.border,
-              backgroundColor: STATUS.warning.bg,
-              color: STATUS.warning.text,
-            }}
+            style={
+              // The last warning before the exam ends is not the same kind of
+              // message as the first, and must not look like it.
+              liveStatus.violations >= liveStatus.maxViolations - 1
+                ? {
+                    borderColor: STATUS.critical.border,
+                    backgroundColor: STATUS.critical.bg,
+                    color: STATUS.critical.text,
+                  }
+                : {
+                    borderColor: STATUS.warning.border,
+                    backgroundColor: STATUS.warning.bg,
+                    color: STATUS.warning.text,
+                  }
+            }
             role="alert"
           >
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span className="flex-1">{liveStatus.message}</span>
-            <span className="tabular-nums">
-              Warning {liveStatus.warningsIssued} of {liveStatus.maxWarnings}
+            <span className="shrink-0 tabular-nums font-medium">
+              {liveStatus.violations} of {liveStatus.maxViolations} violations
             </span>
             <button onClick={() => setDismissedWarning(true)} className="rounded p-0.5" aria-label="Dismiss warning">
               <X className="h-3.5 w-3.5" />
@@ -672,6 +698,22 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
 
             <div className="px-5 py-4">
               <p className="mb-4 text-sm leading-relaxed">{question.prompt}</p>
+
+              {/* Some questions ask about a diagram, circuit or code extract
+                  carried on the question itself. Without this the candidate
+                  sees the words "in the figure below" and no figure. */}
+              {/* Plain <img> on purpose: the figure is served from /uploads at
+                  an unknown size, so next/image would need a configured loader
+                  and fixed dimensions for no gain on a page showing one image. */}
+              {question.image_url && (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={question.image_url}
+                  alt="Figure accompanying this question"
+                  className="mb-4 max-h-72 rounded border"
+                  style={{ borderColor: COLORS.border }}
+                />
+              )}
               <QuestionBody
                 question={question}
                 answer={answers[question.id]}
@@ -745,6 +787,28 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
                 )}
               </Button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Ended by proctoring. Blocking and final: the server has already
+          finalised and marked the paper, so there is nothing left to do here
+          and nothing the candidate could still save. */}
+      {liveStatus.terminated && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4">
+          <div className="max-w-md rounded-lg bg-white p-6 text-center">
+            <ShieldAlert className="mx-auto h-9 w-9" style={{ color: STATUS.critical.text }} aria-hidden="true" />
+            <h2 className="mt-3 text-sm font-semibold">Your exam has been submitted</h2>
+            <p className="mt-1.5 text-xs leading-relaxed" style={{ color: COLORS.inkMuted }}>
+              {liveStatus.terminationMessage ||
+                `This sitting was ended automatically after ${liveStatus.maxViolations} proctoring violations. Your answers have been saved and will be marked.`}
+            </p>
+            <p className="mt-2 text-[11px]" style={{ color: COLORS.inkFaint }}>
+              An examiner will review the proctoring log alongside your paper.
+            </p>
+            <Button variant="primary" className="mt-4" onClick={onExit}>
+              Back to my exams
+            </Button>
           </div>
         </div>
       )}

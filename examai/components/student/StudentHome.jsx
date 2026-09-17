@@ -18,15 +18,11 @@ import {
   ArrowRight,
   BookOpen,
   CalendarClock,
-  Camera,
-  CheckCircle2,
   ClipboardList,
   Clock,
   Loader2,
   LogOut,
-  MonitorCheck,
-  ShieldCheck,
-  Wifi,
+  RefreshCw,
 } from "lucide-react";
 
 import { useState } from "react";
@@ -35,12 +31,7 @@ import { useApiData } from "../../lib/api";
 import { COLORS, EXAM_STATE, SCORE_BANDS, STATUS, formatClock, scoreBandIndex } from "../../lib/theme";
 import { Avatar, Badge, Button, HeroFigure, Panel } from "../ui/primitives";
 import FeedbackDrawer from "./FeedbackDrawer";
-
-const SYSTEM_CHECKS = [
-  { label: "Camera", ok: true, icon: Camera },
-  { label: "Fullscreen", ok: true, icon: MonitorCheck },
-  { label: "Connection", ok: true, icon: Wifi },
-];
+import SystemCheck from "./SystemCheck";
 
 function formatWhen(iso) {
   if (!iso) return "Not scheduled";
@@ -166,7 +157,18 @@ function ExamCard({ card, onEnter, onViewFeedback }) {
  */
 export default function StudentHome({ user, onLogout, onEnterExam, cards = null }) {
   const [feedbackExamId, setFeedbackExamId] = useState(null);
-  const { data, loading, error } = useApiData("/dashboard/student", { fallback: cards });
+  // `reload` matters here: the card grid is hidden on error, and an exam's
+  // "time remaining" is a snapshot taken when the page loaded. Without a
+  // refresh a student whose fetch blipped, or who is waiting for an examiner
+  // to open an exam, has to reload the whole browser page.
+  // Polled, so an exam an examiner publishes appears here within seconds
+  // rather than when the student happens to reload. This is the screen a
+  // candidate sits watching for a paper to open, so it has to be the one
+  // screen that does not need a refresh to be right.
+  const { data, loading, error, reload } = useApiData("/dashboard/student", {
+    fallback: cards,
+    pollMs: 15000,
+  });
   const rows = data ?? [];
 
   const live = rows.filter((c) => c.state === "in_progress" || c.state === "available");
@@ -224,10 +226,13 @@ export default function StudentHome({ user, onLogout, onEnterExam, cards = null 
 
         {error && (
           <div
-            className="rounded-lg border px-4 py-3 text-xs"
+            className="flex items-center gap-3 rounded-lg border px-4 py-3 text-xs"
             style={{ borderColor: STATUS.critical.border, backgroundColor: STATUS.critical.bg, color: STATUS.critical.text }}
           >
-            {error}
+            <span className="flex-1">{error}</span>
+            <Button variant="secondary" onClick={reload}>
+              <RefreshCw className="h-3.5 w-3.5" /> Try again
+            </Button>
           </div>
         )}
 
@@ -247,43 +252,32 @@ export default function StudentHome({ user, onLogout, onEnterExam, cards = null 
         {/* Hero: the single number this view leads with. */}
         <div
           className="grid gap-4 lg:grid-cols-[minmax(0,240px)_minmax(0,1fr)]"
-          hidden={loading || !!error || rows.length === 0}
+          hidden={loading || !!error}
         >
-          <Panel bodyClass="p-4">
-            <HeroFigure
-              label="Average across published results"
-              value={average ?? "—"}
-              unit="%"
-              caption={`${published.length} results published · ${done.length - published.length} still being marked`}
-            />
-          </Panel>
+          {published.length > 0 ? (
+            <Panel bodyClass="p-4">
+              <HeroFigure
+                label="Average across published results"
+                value={average ?? "—"}
+                unit="%"
+                caption={`${published.length} results published · ${done.length - published.length} still being marked`}
+              />
+            </Panel>
+          ) : (
+            <Panel bodyClass="p-4">
+              <p className="text-[11px]" style={{ color: COLORS.inkMuted }}>
+                Your average
+              </p>
+              <p className="mt-1 text-2xl font-semibold" style={{ color: COLORS.inkFaint }}>
+                —
+              </p>
+              <p className="mt-1.5 text-xs" style={{ color: COLORS.inkMuted }}>
+                Appears once a result is published.
+              </p>
+            </Panel>
+          )}
 
-          <Panel title="System check" subtitle="Run before you start a proctored exam">
-            <ul className="grid gap-2 sm:grid-cols-3">
-              {SYSTEM_CHECKS.map(({ label, ok, icon: Icon }) => (
-                <li
-                  key={label}
-                  className="flex items-center gap-2 rounded border px-3 py-2"
-                  style={{ borderColor: ok ? STATUS.good.border : STATUS.critical.border, backgroundColor: ok ? STATUS.good.bg : STATUS.critical.bg }}
-                >
-                  <Icon className="h-3.5 w-3.5 shrink-0" style={{ color: ok ? STATUS.good.text : STATUS.critical.text }} aria-hidden="true" />
-                  <span className="flex-1 text-[11px] font-medium">{label}</span>
-                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" style={{ color: STATUS.good.text }} aria-hidden="true" />
-                </li>
-              ))}
-            </ul>
-            <div
-              className="mt-3 flex items-start gap-2 rounded border px-3 py-2 text-[11px]"
-              style={{ borderColor: COLORS.accentBorder, backgroundColor: COLORS.accentSoft, color: COLORS.accentDark }}
-            >
-              <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>
-                Proctored exams monitor your webcam for face presence and gaze direction. Video is
-                analysed on your own device and is never uploaded — only the resulting flags are sent.
-                You will be asked to agree before the camera turns on.
-              </span>
-            </div>
-          </Panel>
+          <SystemCheck demo={cards !== null} />
         </div>
 
         {live.length > 0 && (

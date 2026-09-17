@@ -14,6 +14,8 @@ import {
   CircleX,
 } from "lucide-react";
 
+import { errorDetail } from "../lib/api";
+
 const FILTERS = [
   { label: "All", value: "" },
   { label: "Unused", value: "false" },
@@ -57,7 +59,7 @@ export default function RegistrationCodesPanel() {
       const res = await fetch(`/api/backend/admin/registration-codes${query}`);
       const data = await res.json();
       if (!res.ok) {
-        setError(data.detail || "Could not load registration codes.");
+        setError(errorDetail(data, "Could not load registration codes."));
         return;
       }
       setCodes(data.items);
@@ -69,7 +71,12 @@ export default function RegistrationCodesPanel() {
   }, [filter]);
 
   useEffect(() => {
-    load();
+    // Scheduled rather than called straight from the effect body: load() sets
+    // state on its first line, and doing that synchronously inside an effect
+    // cascades an extra render on every mount and filter change. The event
+    // handlers call load() directly, where that is not a problem.
+    const timer = setTimeout(load, 0);
+    return () => clearTimeout(timer);
   }, [load]);
 
   async function generate() {

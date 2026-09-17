@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta
 
+from app.schemas import MINIMUM_PUBLISHED_PAPER_SIZE
 from tests.test_questions import (
     LONG_ANSWER_PAYLOAD,
     MCQ_PAYLOAD,
@@ -27,6 +28,24 @@ def make_exam(client, headers, **overrides):
     res = client.post("/exams", json=payload, headers=headers)
     assert res.status_code == 201, res.text
     return res.json()
+
+
+def attach_full_paper(client, headers, exam_id, count=None):
+    """
+    Attach enough questions for the exam to be publishable.
+
+    Publishing enforces MINIMUM_PUBLISHED_PAPER_SIZE, so a test that wants a
+    published exam has to build a paper an examiner could really publish.
+    """
+    count = count or MINIMUM_PUBLISHED_PAPER_SIZE
+    ids = [make_question(client, headers) for _ in range(count)]
+    res = client.put(
+        f"/exams/{exam_id}/questions",
+        json={"questions": [{"question_id": qid, "order_index": i} for i, qid in enumerate(ids)]},
+        headers=headers,
+    )
+    assert res.status_code == 200, res.text
+    return ids
 
 
 def make_question(client, headers, payload=MCQ_PAYLOAD):
@@ -266,9 +285,7 @@ def test_get_nonexistent_exam_404(client, admin_headers):
 def test_student_sees_only_published_exams(client, admin_headers, student_headers):
     draft = make_exam(client, admin_headers, title="Draft Exam")
     published = make_exam(client, admin_headers, title="Published Exam")
-    qid = make_question(client, admin_headers)
-    client.put(f"/exams/{published['id']}/questions",
-               json={"questions": [{"question_id": qid}]}, headers=admin_headers)
+    attach_full_paper(client, admin_headers, published["id"])
     assert client.post(f"/exams/{published['id']}/publish", headers=admin_headers).status_code == 200
 
     body = client.get("/exams", headers=student_headers).json()
@@ -434,19 +451,50 @@ def test_cannot_publish_empty_exam(client, admin_headers):
 
 def test_publish_exam_with_questions(client, admin_headers):
     exam = make_exam(client, admin_headers)
-    qid = make_question(client, admin_headers)
-    client.put(f"/exams/{exam['id']}/questions",
-               json={"questions": [{"question_id": qid}]}, headers=admin_headers)
+    attach_full_paper(client, admin_headers, exam["id"])
     res = client.post(f"/exams/{exam['id']}/publish", headers=admin_headers)
     assert res.status_code == 200, res.text
     assert res.json()["is_published"] is True
+
+
+def test_publishing_a_paper_below_the_minimum_is_refused(client, admin_headers):
+    """
+    The platform floor. An exam one question short is refused with a message
+    naming the shortfall, so an examiner knows what to do rather than only
+    that something was wrong.
+    """
+    exam = make_exam(client, admin_headers)
+    attach_full_paper(client, admin_headers, exam["id"], MINIMUM_PUBLISHED_PAPER_SIZE - 1)
+
+    res = client.post(f"/exams/{exam['id']}/publish", headers=admin_headers)
+
+    assert res.status_code == 409
+    detail = res.json()["detail"]
+    assert f"{MINIMUM_PUBLISHED_PAPER_SIZE - 1} question(s)" in detail
+    assert "Attach 1 more" in detail
+
+
+def test_a_randomised_exam_is_measured_by_what_its_rules_draw(client, admin_headers):
+    """
+    Not by the size of the bank it draws from. A 60-question bank drawing five
+    would otherwise sail past a minimum the paper does not meet.
+    """
+    exam = make_exam(
+        client, admin_headers,
+        randomize_questions=True,
+        selection_rules={"difficulty": {"easy": 5}},
+    )
+    res = client.post(f"/exams/{exam['id']}/publish", headers=admin_headers)
+
+    assert res.status_code == 409
+    assert "draw 5 question(s)" in res.json()["detail"]
 
 
 def test_randomized_exam_publishes_without_attached_questions(client, admin_headers):
     exam = make_exam(
         client, admin_headers,
         randomize_questions=True,
-        selection_rules={"difficulty": {"easy": 2}},
+        selection_rules={"difficulty": {"easy": MINIMUM_PUBLISHED_PAPER_SIZE}},
     )
     res = client.post(f"/exams/{exam['id']}/publish", headers=admin_headers)
     assert res.status_code == 200, res.text
@@ -454,7 +502,7 @@ def test_randomized_exam_publishes_without_attached_questions(client, admin_head
 
 def test_unpublish_exam(client, admin_headers):
     exam = make_exam(client, admin_headers, randomize_questions=True,
-                     selection_rules={"difficulty": {"easy": 1}})
+                     selection_rules={"difficulty": {"easy": MINIMUM_PUBLISHED_PAPER_SIZE}})
     client.post(f"/exams/{exam['id']}/publish", headers=admin_headers)
     res = client.post(f"/exams/{exam['id']}/unpublish", headers=admin_headers)
     assert res.status_code == 200

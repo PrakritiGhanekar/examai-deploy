@@ -43,18 +43,27 @@ def finalise_session(
     session: models.ExamSession,
     *,
     auto: bool = False,
+    terminate: bool = False,
     run_ocr: bool = True,
     run_llm: bool = True,
 ) -> FinalisationReport:
     """
-    Mark the sitting submitted and run the full marking pipeline.
+    Mark the sitting finished and run the full marking pipeline.
 
-    Safe to call on an already-submitted session: the status write is
+    `terminate` records the sitting as force-ended by proctoring rather than
+    handed in. The paper is still marked either way — the candidate's answers
+    are their answers, and withholding a mark would be a second punishment
+    decided by a detector rather than by a person. The status is what tells an
+    examiner to read the proctoring log before trusting the result.
+
+    Safe to call on an already-finished session: the status write is
     idempotent and every stage below recomputes rather than accumulates, so a
     retried scheduler job cannot double-score a paper.
     """
     if session.status not in (models.SessionStatus.submitted, models.SessionStatus.terminated):
-        session.status = models.SessionStatus.submitted
+        session.status = (
+            models.SessionStatus.terminated if terminate else models.SessionStatus.submitted
+        )
         session.submitted_at = utcnow()
         session.auto_submitted = auto
         # The sitting is over; no socket should still own it.

@@ -86,6 +86,78 @@ def _paper_type_counts(db: Session, exam: models.Exam) -> Dict[models.QuestionTy
     return Counter(row.question.question_type for row in _ordered_exam_questions(db, exam.id))
 
 
+def _publishable_question_count(db: Session, exam: models.Exam) -> int:
+    """
+    How many questions this exam will actually put in front of a candidate.
+
+    A randomised exam has no fixed list, so the number comes from its
+    selection rules — which is what the draw will honour. Counting the
+    attached rows for a randomised exam would measure the pool it draws from,
+    not the paper anyone sits, and a 60-question bank drawing 5 would sail
+    past a minimum it does not meet.
+    """
+    if not exam.randomize_questions:
+        return _attached_question_count(db, exam.id)
+
+    # Rules may state difficulty counts, question_type counts, or both.
+    # SelectionRules already guarantees the two totals agree when both are
+    # given, so either dimension answers the question — but only reading
+    # question_type would report zero for a rules set written purely by
+    # difficulty, which is a perfectly ordinary way to write one.
+    rules = exam.selection_rules or {}
+    for dimension in ("difficulty", "question_type"):
+        counts = rules.get(dimension) or {}
+        if counts:
+            return sum(counts.values())
+    return 0
+
+
+def publish_blocker(db: Session, exam: models.Exam) -> Optional[str]:
+    """
+    Why this exam cannot be published, or None if it can.
+
+    The same checks publish_exam runs, in the same order, without the write.
+    The publish screen asks this so its buttons cannot promise something the
+    endpoint will refuse — and so the reason it shows is the reason the
+    endpoint would actually give.
+    """
+    try:
+        _assert_standard_shape(db, exam)
+        _assert_long_enough(db, exam)
+    except HTTPException as exc:
+        return exc.detail
+    return None
+
+
+def _assert_long_enough(db: Session, exam: models.Exam) -> None:
+    """
+    Refuse to publish a paper shorter than the platform minimum.
+
+    Checked at publish rather than at creation: an exam is built up question
+    by question, and blocking a half-finished draft from being saved would
+    make it impossible to write one. Publication is the moment it stops being
+    a draft, so it is the moment the rule applies.
+    """
+    count = _publishable_question_count(db, exam)
+    if count >= schemas.MINIMUM_PUBLISHED_PAPER_SIZE:
+        return
+
+    shortfall = schemas.MINIMUM_PUBLISHED_PAPER_SIZE - count
+    if exam.randomize_questions:
+        detail = (
+            f"This exam's selection rules draw {count} question(s); the minimum for a "
+            f"published exam is {schemas.MINIMUM_PUBLISHED_PAPER_SIZE}. "
+            f"Raise the rule counts by {shortfall} before publishing."
+        )
+    else:
+        detail = (
+            f"This exam has {count} question(s); the minimum for a published exam is "
+            f"{schemas.MINIMUM_PUBLISHED_PAPER_SIZE}. "
+            f"Attach {shortfall} more before publishing."
+        )
+    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
+
+
 def _assert_standard_shape(db: Session, exam: models.Exam) -> None:
     """No-op unless the exam opted in to the standard 20-question shape."""
     if not exam.standard_paper:
@@ -273,7 +345,14 @@ def publish_exam(exam_id: int, db: Session = Depends(get_db)):
 
     # Publishing is the last moment the shape can be checked before students
     # are handed the paper.
+    #
+    # Shape first, then length. For a standard paper the shape rule is the
+    # stricter of the two — exactly twenty, in a set type mix — so it subsumes
+    # the minimum, and running it first means a nineteen-question standard
+    # paper gets the message that also names the missing types rather than a
+    # bare "add one more".
     _assert_standard_shape(db, exam)
+    _assert_long_enough(db, exam)
 
     exam.is_published = True
     db.commit()
