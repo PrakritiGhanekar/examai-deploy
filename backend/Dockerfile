@@ -15,4 +15,4 @@ COPY app ./app
 
 EXPOSE 8000
 
-CMD ["sh", "-c", "alembic upgrade head && python -m app.bootstrap && exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT}"]
+CMD ["sh", "-c", "alembic upgrade head && python -m app.bootstrap && python -m app.seed_questions && exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT}"]
