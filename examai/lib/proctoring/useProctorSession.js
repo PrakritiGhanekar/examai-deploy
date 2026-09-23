@@ -78,7 +78,13 @@ function gazeIsOffScreen(landmarks) {
   return Math.abs(mean - 0.5) > GAZE_OFF_RATIO;
 }
 
-export function useProctorSession({ examId, enabled = true, demo = false }) {
+export function useProctorSession({
+  examId,
+  enabled = true,
+  demo = false,
+  socketToken = null,
+  onWarning,
+}) {
   const videoRef = useRef(null);
   const streamRef = useRef(null);
   const socketRef = useRef(null);
@@ -95,11 +101,19 @@ export function useProctorSession({ examId, enabled = true, demo = false }) {
   const countersRef = useRef({
     faceAbsentMs: 0,
     gazeOffMs: 0,
+    maxFaces: 1,
     tabHiddenMs: 0,
     blurCount: 0,
     fullscreenExited: false,
-    maxFaces: 1,
   });
+
+  const consecutiveRef = useRef({
+    absent: 0,
+    multi: 0,
+    gaze: 0,
+    fired: {},
+  });
+
   const lastFrameRef = useRef(null);
   const hiddenSinceRef = useRef(null);
 
@@ -124,6 +138,7 @@ export function useProctorSession({ examId, enabled = true, demo = false }) {
     message: null,
     displaced: false,
     error: null,
+    stream: null,
   });
 
   // ---------------------------------------------------------------------
@@ -150,6 +165,10 @@ export function useProctorSession({ examId, enabled = true, demo = false }) {
     return () => clearInterval(timer);
   }, [demo]);
 
+  // Stable refs so the effects don't re-run when the caller re-renders.
+  const onWarningRef = useRef(onWarning);
+  useEffect(() => { onWarningRef.current = onWarning; }, [onWarning]);
+
   // ---------------------------------------------------------------------
   // Browser behaviour: tab visibility, window focus, fullscreen
   // ---------------------------------------------------------------------
@@ -162,6 +181,11 @@ export function useProctorSession({ examId, enabled = true, demo = false }) {
       } else if (hiddenSinceRef.current) {
         countersRef.current.tabHiddenMs += Date.now() - hiddenSinceRef.current;
         hiddenSinceRef.current = null;
+        onWarningRef.current?.({
+          type: "tab_switch",
+          title: "Exam window left",
+          body: "Leaving the exam window is recorded and will be visible to the examiner.",
+        });
       }
     };
 
@@ -172,6 +196,11 @@ export function useProctorSession({ examId, enabled = true, demo = false }) {
     const onFullscreenChange = () => {
       if (!document.fullscreenElement) {
         countersRef.current.fullscreenExited = true;
+        onWarningRef.current?.({
+          type: "fullscreen_exit",
+          title: "Fullscreen exited",
+          body: "Please return to fullscreen. This event is recorded for the examiner.",
+        });
       }
     };
 
@@ -204,6 +233,7 @@ export function useProctorSession({ examId, enabled = true, demo = false }) {
           return;
         }
         streamRef.current = stream;
+        setStatus((s) => ({ ...s, stream }));
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           await videoRef.current.play().catch(() => {});
@@ -265,13 +295,52 @@ export function useProctorSession({ examId, enabled = true, demo = false }) {
 
           if (faces === 0) {
             countersRef.current.faceAbsentMs += delta;
-          } else if (gazeIsOffScreen(result.faceLandmarks[0])) {
-            countersRef.current.gazeOffMs += delta;
+            consecutiveRef.current.absent += delta;
+            consecutiveRef.current.multi = 0;
+          } else if (faces > 1) {
+            consecutiveRef.current.multi += delta;
+            consecutiveRef.current.absent = 0;
+          } else {
+            consecutiveRef.current.absent = 0;
+            consecutiveRef.current.multi = 0;
           }
+
+          // Gaze is meaningful only when exactly one face is present. When a
+          // second face appears, the higher-severity multiple-faces warning
+          // takes precedence and is the event the student should act on.
+          const gazeOffScreen = faces === 1 && gazeIsOffScreen(result.faceLandmarks[0]);
+          if (gazeOffScreen) {
+            countersRef.current.gazeOffMs += delta;
+            consecutiveRef.current.gaze += delta;
+          } else {
+            consecutiveRef.current.gaze = 0;
+          }
+
+          const warnOnce = (type, active, warning) => {
+            if (active && !consecutiveRef.current.fired[type]) {
+              consecutiveRef.current.fired[type] = true;
+              onWarningRef.current?.({ type, ...warning });
+            } else if (!active) {
+              consecutiveRef.current.fired[type] = false;
+            }
+          };
+
+          warnOnce("multiple_faces", consecutiveRef.current.multi >= 2000, {
+            title: "Multiple faces detected",
+            body: `${faces} faces are visible. Only the student should remain in frame. This flag is recorded for the examiner.`,
+          });
+          warnOnce("face_absent", consecutiveRef.current.absent >= 3000, {
+            title: "Face not detected",
+            body: "Please return to the camera frame. This flag is recorded for the examiner.",
+          });
+          warnOnce("gaze_away", consecutiveRef.current.gaze >= 3000, {
+            title: "Gaze away detected",
+            body: "Please look back at the exam screen. Sustained gaze-away activity is recorded for the examiner.",
+          });
 
           setStatus((s) => {
             const facePresent = faces > 0;
-            const gazeOnScreen = faces > 0 ? !gazeIsOffScreen(result.faceLandmarks[0]) : s.gazeOnScreen;
+            const gazeOnScreen = faces > 0 ? !gazeOffScreen : s.gazeOnScreen;
             if (s.facePresent === facePresent && s.faceCount === faces && s.gazeOnScreen === gazeOnScreen) {
               return s; // avoid a re-render when nothing the UI shows changed
             }
@@ -290,7 +359,11 @@ export function useProctorSession({ examId, enabled = true, demo = false }) {
     return () => {
       cancelled = true;
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
-      landmarkerRef.current?.close?.();
+      try {
+        landmarkerRef.current?.close?.();
+      } catch {
+        // MediaPipe WASM sometimes throws during close if interrupted early.
+      }
       landmarkerRef.current = null;
       streamRef.current?.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
@@ -301,7 +374,7 @@ export function useProctorSession({ examId, enabled = true, demo = false }) {
   // The socket and the ten-second beat
   // ---------------------------------------------------------------------
   useEffect(() => {
-    if (!enabled || demo || !examId) return undefined;
+    if (!enabled || demo || !examId || !socketToken) return undefined;
 
     const base = process.env.NEXT_PUBLIC_WS_BASE || window.location.origin.replace(/^http/, "ws");
     const socket = new WebSocket(`${base}/exams/${examId}/proctor/ws`);
@@ -316,7 +389,7 @@ export function useProctorSession({ examId, enabled = true, demo = false }) {
       socket.send(
         JSON.stringify({
           type: "auth",
-          token: window.__EXAM_SOCKET_TOKEN__ || "",
+          token: socketToken,
           connection_id: ensureConnectionId(),
         })
       );
@@ -405,7 +478,7 @@ export function useProctorSession({ examId, enabled = true, demo = false }) {
       socket.close();
       socketRef.current = null;
     };
-  }, [enabled, demo, examId]);
+  }, [enabled, demo, examId, socketToken]);
 
   const requestFullscreen = useCallback(async () => {
     try {

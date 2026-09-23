@@ -15,7 +15,7 @@ from __future__ import annotations
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func
+from sqlalchemy import func, case
 from sqlalchemy.orm import Session, joinedload
 
 from .. import models, schemas
@@ -100,65 +100,122 @@ def _to_review(db: Session, answer: models.Answer) -> schemas.AnswerReviewOut:
 # The queue
 # ---------------------------------------------------------------------------
 
-@router.get("/queue", response_model=schemas.PaginatedReviewQueue)
+@router.get("/queue", response_model=schemas.PaginatedSessionQueue)
 def get_review_queue(
     db: Session = Depends(get_db),
-    exam_id: Optional[int] = None,
-    review_reason: Optional[models.ReviewReason] = None,
-    include_reviewed: bool = False,
+    examiner: models.User = Depends(require_role("Admin", "Examiner")),
+    exam_id: Optional[int] = Query(None),
+    include_reviewed: bool = Query(False),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
 ):
-    """
-    Answers waiting on a person.
-
-    Ordered by how much the examiner's time is worth on each: flagged sittings
-    first, then answers the model was unsure about, then everything else. An
-    examiner who only ever gets through the first page should have got through
-    the right first page.
-    """
     query = (
-        db.query(models.Answer)
-        .join(models.ExamSession, models.Answer.session_id == models.ExamSession.id)
-        .options(
-            joinedload(models.Answer.session).joinedload(models.ExamSession.student),
-            joinedload(models.Answer.session).joinedload(models.ExamSession.exam),
-            joinedload(models.Answer.question),
+        db.query(
+            models.ExamSession,
+            func.count(models.Answer.id).label("total_answers"),
+            func.sum(
+                case((models.Answer.grading_status.in_(OPEN_STATUSES), 1), else_=0)
+            ).label("pending_answers"),
         )
+        .join(models.Answer, models.Answer.session_id == models.ExamSession.id)
+        .options(
+            joinedload(models.ExamSession.student),
+            joinedload(models.ExamSession.exam),
+        )
+        .filter(
+            models.ExamSession.status.in_(
+                (models.SessionStatus.submitted, models.SessionStatus.terminated)
+            )
+        )
+        .group_by(models.ExamSession.id)
     )
 
-    if include_reviewed:
-        query = query.filter(models.Answer.review_reason.isnot(None))
-    else:
-        query = query.filter(models.Answer.grading_status.in_(OPEN_STATUSES))
+    if not include_reviewed:
+        query = query.having(
+            func.sum(case((models.Answer.grading_status.in_(OPEN_STATUSES), 1), else_=0)) > 0
+        )
 
     if exam_id is not None:
         query = query.filter(models.ExamSession.exam_id == exam_id)
-    if review_reason is not None:
-        query = query.filter(models.Answer.review_reason == review_reason)
 
     total = query.count()
 
-    # Lowest confidence first within each band; a null confidence (nothing was
-    # suggested at all) sorts as most urgent, which is what coalescing to -1 does.
     items = (
         query.order_by(
             models.ExamSession.suspicion_score.desc(),
-            func.coalesce(models.Answer.ai_confidence, -1.0).asc(),
-            models.Answer.id.asc(),
+            models.ExamSession.id.asc(),
         )
         .offset((page - 1) * page_size)
         .limit(page_size)
         .all()
     )
 
-    return schemas.PaginatedReviewQueue(
+    out_items = []
+    for session, total_answers, pending_answers in items:
+        out_items.append(
+            schemas.SessionReviewQueueItem(
+                session_id=session.id,
+                student_id=session.student.id,
+                student_name=session.student.name,
+                exam_id=session.exam.id,
+                exam_title=session.exam.title,
+                suspicion_score=session.suspicion_score,
+                pending_answers=pending_answers or 0,
+                total_answers=total_answers or 0,
+                submitted_at=session.submitted_at,
+            )
+        )
+
+    return schemas.PaginatedSessionQueue(
         total=total,
         page=page,
         page_size=page_size,
-        items=[_to_review(db, answer) for answer in items],
+        items=out_items,
     )
 
+
+@router.get("/sessions/{session_id}/answers", response_model=schemas.SessionAnswersOut)
+def get_session_for_review(session_id: int, db: Session = Depends(get_db), examiner: models.User = Depends(require_role("Admin", "Examiner"))):
+    session = (
+        db.query(models.ExamSession)
+        .options(
+            joinedload(models.ExamSession.student),
+            joinedload(models.ExamSession.exam),
+            joinedload(models.ExamSession.proctor_events),
+        )
+        .filter(models.ExamSession.id == session_id)
+        .first()
+    )
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session not found.")
+
+    answers = (
+        db.query(models.Answer)
+        .join(
+            models.ExamQuestion,
+            (models.ExamQuestion.exam_id == session.exam_id)
+            & (models.ExamQuestion.question_id == models.Answer.question_id),
+        )
+        .options(
+            joinedload(models.Answer.session).joinedload(models.ExamSession.student),
+            joinedload(models.Answer.session).joinedload(models.ExamSession.exam),
+            joinedload(models.Answer.question),
+        )
+        .filter(models.Answer.session_id == session_id)
+        .order_by(models.ExamQuestion.order_index.asc())
+        .all()
+    )
+
+    return schemas.SessionAnswersOut(
+        session_id=session.id,
+        student_id=session.student.id,
+        student_name=session.student.name,
+        exam_title=session.exam.title,
+        suspicion_score=session.suspicion_score,
+        submitted_at=session.submitted_at,
+        proctor_events=sorted(session.proctor_events, key=lambda event: event.occurred_at),
+        answers=[_to_review(db, answer) for answer in answers],
+    )
 
 @router.get("/answers/{answer_id}", response_model=schemas.AnswerReviewOut)
 def get_answer_for_review(answer_id: int, db: Session = Depends(get_db)):
@@ -267,6 +324,12 @@ def bulk_accept_ai_scores(
 
     for answer in answers:
         if answer.ai_score is None:
+            skipped.append(answer.id)
+            continue
+        if abs(answer.ai_score * 2 - round(answer.ai_score * 2)) > 1e-9:
+            # An old or external suggestion may not follow the examiner's
+            # half-mark scale. Never let bulk acceptance bypass the same rule
+            # enforced by GradeOverrideIn.
             skipped.append(answer.id)
             continue
         if (answer.ai_confidence or 0.0) < payload.min_confidence:

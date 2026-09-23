@@ -119,6 +119,7 @@ class User(Base):
     name = Column(String, nullable=False)
     hashed_password = Column(String, nullable=False)
     role = Column(Enum(Role), nullable=False)
+    is_active = Column(Boolean, default=True, server_default=true(), nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     questions_created = relationship("Question", back_populates="created_by_user")
@@ -192,6 +193,10 @@ class Exam(Base):
     title = Column(String, nullable=False)
     subject = Column(String, index=True, nullable=False)
     duration_minutes = Column(Integer, nullable=False)
+    # Papers use one of the institution's four supported grading scales.
+    # Question-level marks may vary per exam through ExamQuestion.marks_override,
+    # but their effective total must match this value before publication.
+    total_marks = Column(Integer, default=20, server_default=text("20"), nullable=False)
     scheduled_start = Column(DateTime, nullable=True)
     scheduled_end = Column(DateTime, nullable=True)  # close of the exam window
 
@@ -201,11 +206,9 @@ class Exam(Base):
     selection_rules = Column(JSON, nullable=True)
     randomize_questions = Column(Boolean, default=False, server_default=false(), nullable=False)  # per-student unique paper, seeded on student_id
 
-    # The platform's standard exam shape: exactly 20 questions for one subject,
-    # mixing all three question types. Opt-in and off by default, so short
-    # quizzes and single-topic drills are unaffected; when it is on, the
-    # 20-question rule is checked explicitly at publish rather than the paper
-    # being quietly truncated or padded to fit.
+    # The platform's total-dependent standard exam shape for one subject,
+    # mixing all five supported question types. The exact count is
+    # checked at publish rather than quietly truncating or padding the paper.
     standard_paper = Column(Boolean, default=False, server_default=false(), nullable=False)
 
     negative_marking_enabled = Column(Boolean, default=False, server_default=false(), nullable=False)

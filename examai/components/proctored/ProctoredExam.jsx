@@ -3,25 +3,13 @@
 /**
  * The exam itself: locked, timed, watched.
  *
- * Three things the layout is built around.
+ * Proctoring anomalies are shown in a central warning dialog and are also
+ * persisted by the server for the examiner. The server remains authoritative
+ * about escalation and automatic submission.
  *
- * The countdown is the server's. The number shown is anchored to
- * `seconds_remaining` from the last server response and ticked down locally
- * between responses; every save returns a fresh one, so a candidate who
- * changes their system clock changes nothing but what their own screen says.
- * The server refuses late answers regardless.
- *
- * The webcam panel is pinned and always visible. A monitor the candidate
- * cannot see is worse than no monitor: they cannot tell they have wandered
- * out of frame, and the first they learn of it is a flagged result. Showing
- * the feed with its live status tags makes the invigilation legible to the
- * person being invigilated.
- *
- * Warnings escalate but do not end the sitting. Nothing in this component
- * terminates an exam — leaving the tab raises a warning and a flag for an
- * examiner, and that is all. Automatically failing someone on a browser event
- * would mean a dropped connection or a misfiring detector could end a real
- * candidate's paper.
+ * The webcam panel is pinned and always visible — on large screens in the left
+ * navigator, and on small screens in a compact strip below the header.
+ * A monitor the candidate cannot see is worse than no monitor at all.
  */
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -56,8 +44,86 @@ import { Badge, Button } from "../ui/primitives";
 const URGENT_SECONDS = 300;
 
 // ---------------------------------------------------------------------------
-// Webcam monitor
+// Compact camera strip — always visible on small screens (mobile / tablet).
+// On lg+ it is replaced by the full WebcamMonitor in the sidebar.
 // ---------------------------------------------------------------------------
+
+function CameraStrip({ status, demo }) {
+  const faceOk = status.facePresent && status.faceCount === 1;
+  const allOk = faceOk && status.gazeOnScreen && status.connected;
+
+  const localVideoRef = useRef(null);
+  useEffect(() => {
+    if (!demo && localVideoRef.current && status.stream) {
+      localVideoRef.current.srcObject = status.stream;
+      localVideoRef.current.play().catch(() => {});
+    }
+  }, [demo, status.stream]);
+
+  return (
+    <div
+      className="flex items-center gap-2 border-b px-4 py-1.5 lg:hidden"
+      style={{
+        borderColor: allOk ? COLORS.border : STATUS.warning.border,
+        backgroundColor: allOk ? "#FFFFFF" : STATUS.warning.bg,
+      }}
+    >
+      {/* Tiny camera feed */}
+      <div className="relative shrink-0 h-10 w-[54px] overflow-hidden rounded bg-[#1A1A1A]">
+        {demo ? (
+          <div className="flex h-full w-full items-center justify-center">
+            <Camera className="h-4 w-4 text-white/40" aria-hidden="true" />
+          </div>
+        ) : status.error ? (
+          <div className="flex h-full w-full items-center justify-center">
+            <AlertTriangle className="h-4 w-4 text-[#FF5252]" aria-hidden="true" />
+          </div>
+        ) : (
+          <video
+            ref={localVideoRef}
+            muted
+            playsInline
+            className="h-full w-full scale-x-[-1] object-cover"
+            aria-label="Webcam feed (monitoring)"
+          />
+        )}
+        {!(status.error && !demo) && (
+          <span className="absolute left-0.5 top-0.5 inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-[#FF5252]" />
+        )}
+      </div>
+
+      {/* Status pills */}
+      <div className="flex flex-wrap gap-1 text-[10px] font-medium">
+        <span
+          className="flex items-center gap-0.5 rounded px-1.5 py-0.5"
+          style={{ backgroundColor: faceOk ? STATUS.good.bg : STATUS.warning.bg, color: faceOk ? STATUS.good.text : STATUS.warning.text }}
+        >
+          {status.faceCount > 1 ? <Users className="h-2.5 w-2.5" /> : <ScanFace className="h-2.5 w-2.5" />}
+          {faceOk ? "Face OK" : status.faceCount > 1 ? `${status.faceCount} faces` : "No face"}
+        </span>
+        <span
+          className="flex items-center gap-0.5 rounded px-1.5 py-0.5"
+          style={{ backgroundColor: status.gazeOnScreen ? STATUS.good.bg : STATUS.warning.bg, color: status.gazeOnScreen ? STATUS.good.text : STATUS.warning.text }}
+        >
+          <Eye className="h-2.5 w-2.5" />
+          {status.gazeOnScreen ? "Gaze OK" : "Look at screen"}
+        </span>
+        <span
+          className="flex items-center gap-0.5 rounded px-1.5 py-0.5"
+          style={{ backgroundColor: status.connected ? STATUS.good.bg : STATUS.warning.bg, color: status.connected ? STATUS.good.text : STATUS.warning.text }}
+        >
+          <ShieldCheck className="h-2.5 w-2.5" />
+          {status.connected ? "Monitored" : "Reconnecting…"}
+        </span>
+      </div>
+
+      <span className="ml-auto shrink-0 text-[9px] font-medium" style={{ color: STATUS.critical.text }}>
+        ● Recording
+      </span>
+    </div>
+  );
+}
+
 
 function WebcamMonitor({ videoRef, status, demo }) {
   const tags = [
@@ -113,8 +179,17 @@ function WebcamMonitor({ videoRef, status, demo }) {
 
         {!status.visionReady && !demo && (
           <span className="absolute right-2 top-2 flex items-center gap-1 rounded bg-black/55 px-1.5 py-0.5 text-[10px] text-white">
-            <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
-            Starting
+            {status.error ? (
+              <>
+                <AlertTriangle className="h-2.5 w-2.5 text-[#FF5252]" aria-hidden="true" />
+                <span className="text-[#FF5252]">Camera Error</span>
+              </>
+            ) : (
+              <>
+                <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
+                Starting
+              </>
+            )}
           </span>
         )}
       </div>
@@ -279,6 +354,7 @@ function QuestionBody({ question, answer, onAnswer, onUpload, uploading, fileInp
  */
 export default function ProctoredExam({ examId = 41, demo = true, paper: fixture = null, onExit }) {
   const [paper, setPaper] = useState(fixture);
+  const [socketToken, setSocketToken] = useState(null);
   const [loadError, setLoadError] = useState(null);
   const [index, setIndex] = useState(fixture ? 3 : 0);
   const [answers, setAnswers] = useState(() =>
@@ -287,9 +363,10 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
   const [saveState, setSaveState] = useState("saved");
   const [confirming, setConfirming] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [dismissedWarning, setDismissedWarning] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [saveError, setSaveError] = useState(null);
+  const [violationModal, setViolationModal] = useState(null); // { title, body }
+  const [dismissedServerWarning, setDismissedServerWarning] = useState(null);
   const fileInputRef = useRef(null);
 
   // Debounce handle per question, so typing an essay is one save a second
@@ -317,20 +394,39 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
         // The other routes would auto-issue a token on demand, but then the
         // first thing a shut-out candidate meets is a save error.
         const admission = await fetch(`/api/exams/${examId}/start`, { method: "POST" });
+        const admissionBody = await admission.json().catch(() => null);
         if (!admission.ok) {
-          const body = await admission.json().catch(() => null);
-          if (!cancelled) setLoadError(errorDetail(body, "You could not be admitted to this exam."));
+          if (!cancelled) setLoadError(errorDetail(admissionBody, "Admission denied."));
           return;
         }
 
-        // Consent before the camera, not after. The backend refuses to open a
-        // proctoring socket for a sitting with no consent recorded.
-        await fetch(`/api/exams/${examId}/proctoring-consent`, {
+        const consent = await fetch(`/api/exams/${examId}/proctoring-consent`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ accepted: true }),
         });
+        if (!consent.ok) {
+          const consentBody = await consent.json().catch(() => null);
+          if (!cancelled) {
+            setLoadError(errorDetail(consentBody, "Proctoring consent could not be recorded."));
+          }
+          return;
+        }
 
+        if (!cancelled) setSocketToken(admissionBody?.socket_token || null);
+      } catch {
+        if (!cancelled) setLoadError("Could not reach the server.");
+        return;
+      }
+
+      try {
+        // We do not wait for the socket to connect. The student should see
+        // their paper immediately. The socket will connect in the background.
+        // (FastAPI doesn't have a built-in way to broadcast "a student just
+        // joined" unless they do something, so they must hit a route.)
+
+        // We explicitly hit /paper as a GET rather than folding it into /start
+        // so that the browser can cache it if the candidate reloads.
         const res = await fetch(`/api/exams/${examId}/paper`, { cache: "no-store" });
         const data = await res.json();
         if (cancelled) return;
@@ -351,7 +447,13 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
     };
   }, [examId, fixture]);
 
-  const { videoRef, status, requestFullscreen } = useProctorSession({ examId, demo });
+  const { videoRef, status, requestFullscreen } = useProctorSession({
+    examId,
+    demo,
+    enabled: demo || Boolean(socketToken),
+    socketToken,
+    onWarning: setViolationModal,
+  });
   const liveStatus = demo
     ? {
         ...status,
@@ -384,6 +486,11 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
   );
 
   const urgent = seconds <= URGENT_SECONDS;
+  const displayedWarning = violationModal || (
+    liveStatus.message && liveStatus.message !== dismissedServerWarning
+      ? { type: "server", title: "Proctoring warning", body: liveStatus.message }
+      : null
+  );
 
   const persist = async (questionId, payload) => {
       setSaveState("saving");
@@ -476,6 +583,7 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
       onExit?.();
       return;
     }
+
     setSubmitting(true);
     try {
       // Flush anything still sitting in a debounce before handing in.
@@ -519,8 +627,6 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
       </div>
     );
   }
-
-  const showWarning = liveStatus.message && !dismissedWarning;
 
   return (
     <div className="flex min-h-screen flex-col" style={{ backgroundColor: COLORS.canvas, color: COLORS.ink }}>
@@ -594,38 +700,36 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
           </div>
         )}
 
-        {/* Warning strip. Escalates in tone but never ends the sitting. */}
-        {showWarning && (
-          <div
-            className="flex items-center gap-2 border-t px-4 py-2 text-xs"
-            style={
-              // The last warning before the exam ends is not the same kind of
-              // message as the first, and must not look like it.
-              liveStatus.violations >= liveStatus.maxViolations - 1
-                ? {
-                    borderColor: STATUS.critical.border,
-                    backgroundColor: STATUS.critical.bg,
-                    color: STATUS.critical.text,
-                  }
-                : {
-                    borderColor: STATUS.warning.border,
-                    backgroundColor: STATUS.warning.bg,
-                    color: STATUS.warning.text,
-                  }
-            }
-            role="alert"
-          >
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span className="flex-1">{liveStatus.message}</span>
-            <span className="shrink-0 tabular-nums font-medium">
-              {liveStatus.violations} of {liveStatus.maxViolations} violations
-            </span>
-            <button onClick={() => setDismissedWarning(true)} className="rounded p-0.5" aria-label="Dismiss warning">
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        )}
       </header>
+
+      {/* The always-visible camera strip for smaller screens (hidden on lg where the sidebar takes over) */}
+      <CameraStrip status={liveStatus} demo={demo} />
+
+      {/* Every live anomaly is deliberately centered so it cannot be missed. */}
+      {displayedWarning && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4">
+          <div className="w-full max-w-md rounded-lg bg-white p-6 shadow-xl" role="alertdialog" aria-modal="true">
+            <div className="flex items-center gap-3">
+              <ShieldAlert className="h-8 w-8" style={{ color: STATUS.warning.text }} aria-hidden="true" />
+              <h2 className="text-base font-semibold">{displayedWarning.title}</h2>
+            </div>
+            <p className="mt-3 text-sm leading-relaxed" style={{ color: COLORS.inkMuted }}>
+              {displayedWarning.body}
+            </p>
+            <div className="mt-5 flex justify-end">
+              <Button
+                variant="primary"
+                onClick={() => {
+                  if (violationModal) setViolationModal(null);
+                  else setDismissedServerWarning(liveStatus.message);
+                }}
+              >
+                I understand
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="mx-auto flex w-full max-w-[1280px] flex-1 gap-4 px-4 py-4">
         {/* ---------- navigator ---------- */}
@@ -792,8 +896,7 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
       )}
 
       {/* Ended by proctoring. Blocking and final: the server has already
-          finalised and marked the paper, so there is nothing left to do here
-          and nothing the candidate could still save. */}
+          finalised and marked the paper. */}
       {liveStatus.terminated && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4">
           <div className="max-w-md rounded-lg bg-white p-6 text-center">
@@ -801,7 +904,7 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
             <h2 className="mt-3 text-sm font-semibold">Your exam has been submitted</h2>
             <p className="mt-1.5 text-xs leading-relaxed" style={{ color: COLORS.inkMuted }}>
               {liveStatus.terminationMessage ||
-                `This sitting was ended automatically after ${liveStatus.maxViolations} proctoring violations. Your answers have been saved and will be marked.`}
+                `This sitting was ended automatically. Your answers have been saved and will be marked.`}
             </p>
             <p className="mt-2 text-[11px]" style={{ color: COLORS.inkFaint }}>
               An examiner will review the proctoring log alongside your paper.

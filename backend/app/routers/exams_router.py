@@ -124,6 +124,7 @@ def publish_blocker(db: Session, exam: models.Exam) -> Optional[str]:
     try:
         _assert_standard_shape(db, exam)
         _assert_long_enough(db, exam)
+        _assert_total_marks(db, exam)
     except HTTPException as exc:
         return exc.detail
     return None
@@ -138,6 +139,11 @@ def _assert_long_enough(db: Session, exam: models.Exam) -> None:
     make it impossible to write one. Publication is the moment it stops being
     a draft, so it is the moment the rule applies.
     """
+    # Standard papers have their own total-dependent exact size (11/22/33/55)
+    # and are fully checked by _assert_standard_shape.
+    if exam.standard_paper:
+        return
+
     count = _publishable_question_count(db, exam)
     if count >= schemas.MINIMUM_PUBLISHED_PAPER_SIZE:
         return
@@ -159,13 +165,37 @@ def _assert_long_enough(db: Session, exam: models.Exam) -> None:
 
 
 def _assert_standard_shape(db: Session, exam: models.Exam) -> None:
-    """No-op unless the exam opted in to the standard 20-question shape."""
+    """No-op unless the exam opted in to its total-dependent standard shape."""
     if not exam.standard_paper:
         return
     try:
-        schemas.validate_standard_paper(_paper_type_counts(db, exam))
+        schemas.validate_standard_paper(_paper_type_counts(db, exam), exam.total_marks)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
+
+def _assert_total_marks(db: Session, exam: models.Exam) -> None:
+    """A fixed paper's effective question marks must equal its chosen scale."""
+    if exam.randomize_questions:
+        # Random papers currently draw directly from bank questions and do not
+        # have per-sitting ExamQuestion overrides to validate here.
+        return
+
+    rows = _ordered_exam_questions(db, exam.id)
+    actual = sum(
+        float(row.marks_override)
+        if row.marks_override is not None
+        else float(row.question.max_marks or 0)
+        for row in rows
+    )
+    if abs(actual - float(exam.total_marks)) > 1e-9:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"This paper carries {actual:g} marks, but its selected total is "
+                f"{exam.total_marks}. Adjust the question marks so they add up exactly."
+            ),
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -187,6 +217,7 @@ def create_exam(
         title=payload.title,
         subject=payload.subject,
         duration_minutes=payload.duration_minutes,
+        total_marks=payload.total_marks,
         scheduled_start=payload.scheduled_start,
         scheduled_end=payload.scheduled_end,
         selection_rules=(
@@ -311,7 +342,8 @@ def update_exam(
     if exam.standard_paper:
         try:
             schemas.validate_standard_selection_rules(
-                schemas.SelectionRules(**exam.selection_rules) if exam.selection_rules else None
+                schemas.SelectionRules(**exam.selection_rules) if exam.selection_rules else None,
+                exam.total_marks,
             )
         except ValueError as exc:
             raise HTTPException(
@@ -353,6 +385,7 @@ def publish_exam(exam_id: int, db: Session = Depends(get_db)):
     # bare "add one more".
     _assert_standard_shape(db, exam)
     _assert_long_enough(db, exam)
+    _assert_total_marks(db, exam)
 
     exam.is_published = True
     db.commit()
@@ -682,6 +715,28 @@ def _student_paper(db: Session, exam: models.Exam, student_id: int) -> List[mode
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
 
 
+def _student_questions_with_exam_marks(
+    db: Session,
+    exam: models.Exam,
+    questions: List[models.Question],
+) -> List[schemas.StudentQuestionOut]:
+    """Expose exam-specific overrides without mutating reusable bank rows."""
+    overrides = {}
+    if not exam.randomize_questions:
+        overrides = {
+            row.question_id: float(row.marks_override)
+            for row in _ordered_exam_questions(db, exam.id)
+            if row.marks_override is not None
+        }
+
+    return [
+        schemas.StudentQuestionOut.model_validate(question).model_copy(
+            update={"max_marks": overrides.get(question.id, float(question.max_marks or 0))}
+        )
+        for question in questions
+    ]
+
+
 @router.get("/{exam_id}/paper", response_model=schemas.StudentPaperOut)
 def get_my_paper(
     exam_id: int,
@@ -719,7 +774,11 @@ def get_my_paper(
         if deadline:
             schedule_auto_submit(session.id, deadline)
 
-    questions = _student_paper(db, exam, session.student_id)
+    questions = _student_questions_with_exam_marks(
+        db,
+        exam,
+        _student_paper(db, exam, session.student_id),
+    )
 
     return schemas.StudentPaperOut(
         exam_id=exam.id,
@@ -727,6 +786,7 @@ def get_my_paper(
         title=exam.title,
         subject=exam.subject,
         duration_minutes=exam.duration_minutes,
+        total_marks=exam.total_marks,
         status=session.status,
         started_at=session.started_at,
         server_time=utcnow(),

@@ -2,7 +2,7 @@
 
 /**
  * The examiner's home: what needs attention, which exams are running, and the
- * queue of answers waiting on a person.
+ * queue of papers waiting on a person.
  *
  * Three tabs rather than one long scroll, because the three jobs happen at
  * different times — you check the overview during a sitting, the exam list
@@ -15,7 +15,7 @@
  * between "flagged sessions" and "students enrolled" that mean nothing.
  */
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import {
   AlertTriangle,
   BookOpen,
@@ -29,15 +29,13 @@ import {
   Plus,
   Radio,
   Rocket,
-  Search,
   Send,
-  Sparkles,
   Users,
   X,
 } from "lucide-react";
 
 import { api, useApiData } from "../../lib/api";
-import { COLORS, REVIEW_REASON, STATUS, scoreBandIndex, suspicionBand } from "../../lib/theme";
+import { COLORS, STATUS, scoreBandIndex, suspicionBand } from "../../lib/theme";
 import {
   Avatar,
   Badge,
@@ -50,7 +48,7 @@ import {
   StatTile,
 } from "../ui/primitives";
 import ExamCreationWorkspace from "../builder/ExamCreationWorkspace";
-import GradingDrawer from "./GradingDrawer";
+import SessionGradingView from "./SessionGradingView";
 
 /**
  * Every tab takes its rows as props. The page above decides where they come
@@ -123,7 +121,7 @@ function formatWindow(startIso, endIso) {
 // Overview
 // ---------------------------------------------------------------------------
 
-function OverviewTab({ metrics, flagged, results, queue, distribution, onOpenAnswer, onPublish }) {
+function OverviewTab({ metrics, flagged, results, queue, distribution, onOpenSession, onPublish }) {
   const [showAllFlagged, setShowAllFlagged] = useState(false);
   const FLAGGED_PREVIEW = 3;
   const visibleFlagged = showAllFlagged ? flagged : flagged.slice(0, FLAGGED_PREVIEW);
@@ -142,16 +140,16 @@ function OverviewTab({ metrics, flagged, results, queue, distribution, onOpenAns
       <div className="grid gap-4 lg:grid-cols-[minmax(0,260px)_minmax(0,1fr)]">
         <Panel className="flex flex-col justify-between" bodyClass="p-4">
           <HeroFigure
-            label="Answers awaiting your review"
-            value={metrics.pending_reviews}
-            caption={`${metrics.awaiting_publication} papers fully marked and ready to publish`}
+            label="Papers awaiting your review"
+            value={queue.length}
+            caption={`${metrics.pending_reviews} answers need marking · ${metrics.awaiting_publication} papers ready to publish`}
           />
           <div className="mt-4">
             <Button
               variant="primary"
               className="w-full"
               disabled={queue.length === 0}
-              onClick={() => onOpenAnswer(queue[0])}
+              onClick={() => onOpenSession(queue[0])}
             >
               <ClipboardList className="h-3.5 w-3.5" />
               {queue.length === 0 ? "Nothing to mark" : "Start marking"}
@@ -558,149 +556,49 @@ function PublishTab({ exams, onPublish, onUnpublish, busyExamId }) {
 // Queue
 // ---------------------------------------------------------------------------
 
-function QueueTab({ queue, onOpenAnswer, onBulkAccept }) {
-  const [filter, setFilter] = useState("all");
-  const [selected, setSelected] = useState([]);
-
-  const items = useMemo(
-    () => (filter === "all" ? queue : queue.filter((a) => a.review_reason === filter)),
-    [filter, queue]
-  );
-
-  // Mirrors the server's floor: bulk-accept refuses anything the model was
-  // unsure about, so the button must not promise to clear those.
-  const acceptable = selected.filter((id) => {
-    const answer = queue.find((a) => a.answer_id === id);
-    return answer?.ai_confidence !== null && (answer?.ai_confidence ?? 0) >= 0.55;
-  });
-
-  const toggle = (id) =>
-    setSelected((current) => (current.includes(id) ? current.filter((x) => x !== id) : [...current, id]));
-
-  const filters = [
-    { key: "all", label: "All" },
-    { key: "subjective", label: "Needs judgement" },
-    { key: "handwritten", label: "Handwritten" },
-    { key: "low_confidence", label: "AI unsure" },
-    { key: "ocr_failed", label: "Unreadable" },
-  ];
-
+function QueueTab({ queue, onOpenSession }) {
   return (
     <div className="space-y-3">
-      {/* Filters in one row above the list. */}
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative">
-          <Search
-            className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2"
-            style={{ color: COLORS.inkFaint }}
-            aria-hidden="true"
-          />
-          <input
-            placeholder="Search student or question…"
-            className="w-56 rounded border py-1.5 pl-7 pr-2 text-xs outline-none focus:border-[#6264A7]"
-            style={{ borderColor: COLORS.borderStrong }}
-          />
-        </div>
-        {filters.map((option) => (
-          <button
-            key={option.key}
-            onClick={() => setFilter(option.key)}
-            className="rounded border px-2.5 py-1.5 text-[11px] font-medium transition-colors"
-            style={{
-              borderColor: filter === option.key ? COLORS.accent : COLORS.borderStrong,
-              backgroundColor: filter === option.key ? COLORS.accentSoft : "#FFFFFF",
-              color: filter === option.key ? COLORS.accentDark : COLORS.inkMuted,
-            }}
-          >
-            {option.label}
-          </button>
-        ))}
-
-        <div className="ml-auto flex items-center gap-2">
-          {selected.length > 0 && (
-            <span className="text-[11px]" style={{ color: COLORS.inkMuted }}>
-              {selected.length} selected
-              {acceptable.length < selected.length && (
-                <span style={{ color: STATUS.warning.text }}>
-                  {" "}
-                  · {selected.length - acceptable.length} need opening
-                </span>
-              )}
-            </span>
-          )}
-          <Button
-            variant="secondary"
-            disabled={acceptable.length === 0}
-            onClick={() => {
-              onBulkAccept(acceptable);
-              setSelected([]);
-            }}
-          >
-            <Sparkles className="h-3.5 w-3.5" /> Accept {acceptable.length || ""} AI score
-            {acceptable.length === 1 ? "" : "s"}
-          </Button>
-        </div>
+      <div className="flex flex-wrap items-center gap-2 mb-4">
+        <h2 className="text-lg font-semibold" style={{ color: COLORS.ink }}>Papers Awaiting Review</h2>
       </div>
 
       <Panel bodyClass="p-0">
-        {items.length === 0 && (
+        {queue.length === 0 && (
           <p className="py-12 text-center text-xs" style={{ color: COLORS.inkFaint }}>
             Nothing waiting here.
           </p>
         )}
         <ul>
-          {items.map((answer) => {
-            const reason = REVIEW_REASON[answer.review_reason] || REVIEW_REASON.subjective;
-            const band = suspicionBand(answer.suspicion_score);
-            const checked = selected.includes(answer.answer_id);
+          {queue.map((session) => {
+            const band = suspicionBand(session.suspicion_score);
 
             return (
               <li
-                key={answer.answer_id}
-                className="flex items-start gap-3 border-b px-4 py-3 last:border-b-0 hover:bg-[#FAFAFA]"
+                key={session.session_id}
+                className="flex items-center gap-3 border-b px-4 py-3 last:border-b-0 hover:bg-[#FAFAFA]"
                 style={{ borderColor: COLORS.border }}
               >
-                <input
-                  type="checkbox"
-                  checked={checked}
-                  onChange={() => toggle(answer.answer_id)}
-                  className="mt-1 h-3.5 w-3.5 accent-[#6264A7]"
-                  aria-label={`Select answer by ${answer.student_name}`}
-                />
-                <Avatar name={answer.student_name} size={32} />
+                <Avatar name={session.student_name} size={32} />
 
                 <div className="min-w-0 flex-1">
                   <div className="flex items-baseline justify-between gap-2">
-                    <p className="truncate text-xs font-medium">{answer.student_name}</p>
-                    <span className="shrink-0 text-[11px] tabular-nums" style={{ color: COLORS.inkFaint }}>
-                      {answer.max_marks} marks
+                    <p className="truncate text-sm font-medium">{session.student_name}</p>
+                    <span className="shrink-0 text-[11px] tabular-nums" style={{ color: COLORS.inkMuted }}>
+                      {session.pending_answers} answer(s) pending
                     </span>
                   </div>
-                  <p className="mt-0.5 line-clamp-1 text-[11px]" style={{ color: COLORS.inkMuted }}>
-                    {answer.prompt}
+                  <p className="mt-0.5 line-clamp-1 text-[12px]" style={{ color: COLORS.inkMuted }}>
+                    {session.exam_title}
                   </p>
                   <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                    <Badge tone={reason}>{reason.label}</Badge>
-                    {answer.suspicion_score >= 15 && <Badge tone={band}>{band.label}</Badge>}
-                    {answer.ai_confidence !== null && answer.ai_confidence !== undefined && (
-                      <span className="text-[10px] tabular-nums" style={{ color: COLORS.inkFaint }}>
-                        confidence {Math.round(answer.ai_confidence * 100)}%
-                      </span>
-                    )}
+                    {session.suspicion_score > 0 && <Badge tone={band}>Flagged: {band.label} ({session.suspicion_score})</Badge>}
                   </div>
                 </div>
 
                 <div className="flex shrink-0 items-center gap-3">
-                  <div className="text-right">
-                    <p className="text-[10px]" style={{ color: COLORS.inkFaint }}>
-                      AI suggests
-                    </p>
-                    <p className="text-sm font-semibold tabular-nums" style={{ color: answer.ai_score === null ? COLORS.inkFaint : COLORS.accent }}>
-                      {answer.ai_score === null ? "—" : `${answer.ai_score}/${answer.max_marks}`}
-                    </p>
-                  </div>
-                  <Button variant="secondary" onClick={() => onOpenAnswer(answer)}>
-                    Review
+                  <Button variant="secondary" onClick={() => onOpenSession(session)}>
+                    Grade Paper
                   </Button>
                 </div>
               </li>
@@ -732,10 +630,8 @@ export default function ExaminerWorkspace({
   data = null,
 }) {
   const [tab, setTab] = useState(initialTab);
-  const [openAnswer, setOpenAnswer] = useState(null);
+  const [openSession, setOpenSession] = useState(null);
   const [notice, setNotice] = useState(null);
-  // Tracks whether the ?answer= deep link has been honoured, so re-opening the
-  // drawer is not forced every time the queue reloads after a mark is saved.
   const [deepLinkUsed, setDeepLinkUsed] = useState(!initialAnswerId);
 
   const overview = useApiData("/dashboard/examiner", { fallback: data?.overview ?? null });
@@ -743,15 +639,34 @@ export default function ExaminerWorkspace({
   const queue = useApiData("/grading/queue?page_size=50", { fallback: data?.queue ?? null });
   const results = useApiData("/grading/results?page_size=50", { fallback: data?.results ?? null });
 
-  // The paginated endpoints wrap their rows; the mock passes the rows directly.
-  const queueItems = queue.data?.items ?? queue.data ?? [];
+  const rawQueueItems = queue.data?.items ?? queue.data ?? [];
+  const queueItems = rawQueueItems.every((item) => item.pending_answers !== undefined)
+    ? rawQueueItems
+    : Array.from(
+        rawQueueItems.reduce((papers, answer) => {
+          const existing = papers.get(answer.session_id);
+          if (existing) {
+            existing.pending_answers += 1;
+            existing.total_answers += 1;
+          } else {
+            papers.set(answer.session_id, {
+              session_id: answer.session_id,
+              student_id: answer.student_id,
+              student_name: answer.student_name,
+              exam_id: answer.exam_id,
+              exam_title: answer.exam_title,
+              suspicion_score: answer.suspicion_score ?? 0,
+              pending_answers: 1,
+              total_answers: 1,
+              submitted_at: null,
+            });
+          }
+          return papers;
+        }, new Map()).values()
+      );
   const resultItems = results.data?.items ?? results.data ?? [];
   const examItems = exams.data ?? [];
 
-  // Sittings the proctoring engine flagged, for the overview panel. Derived
-  // from results rather than fetched: the threshold is the one already in
-  // lib/theme, and a separate endpoint would be a second definition of
-  // "flagged" to keep in step with the server's.
   const flagged = resultItems
     .filter((r) => (r.suspicion_score ?? 0) >= 40)
     .sort((a, b) => b.suspicion_score - a.suspicion_score)
@@ -772,35 +687,6 @@ export default function ExaminerWorkspace({
     overview.reload();
   };
 
-  const saveMark = async ({ answer_id, final_score, examiner_comment }) => {
-    try {
-      await api.put(`/grading/answers/${answer_id}`, { final_score, examiner_comment });
-      setOpenAnswer(null);
-      refreshAfterMarking();
-    } catch (error) {
-      setNotice({ tone: STATUS.critical, text: error.message });
-    }
-  };
-
-  const bulkAccept = async (answerIds) => {
-    try {
-      const out = await api.post("/grading/bulk-accept", {
-        answer_ids: answerIds,
-        min_confidence: 0.55,
-      });
-      const skipped = out.skipped_low_confidence?.length ?? 0;
-      setNotice({
-        tone: skipped ? STATUS.warning : STATUS.good,
-        text:
-          `Accepted ${out.accepted} suggestion${out.accepted === 1 ? "" : "s"}.` +
-          (skipped ? ` ${skipped} still need opening — the model was unsure about them.` : ""),
-      });
-      refreshAfterMarking();
-    } catch (error) {
-      setNotice({ tone: STATUS.critical, text: error.message });
-    }
-  };
-
   const [busyExamId, setBusyExamId] = useState(null);
 
   const publishExam = async (examId) => {
@@ -811,7 +697,6 @@ export default function ExaminerWorkspace({
       exams.reload();
       overview.reload();
     } catch (error) {
-      // The 409 carries the shortfall in the server's own words.
       setNotice({ tone: STATUS.critical, text: error.message });
     } finally {
       setBusyExamId(null);
@@ -826,7 +711,6 @@ export default function ExaminerWorkspace({
       exams.reload();
       overview.reload();
     } catch (error) {
-      // Refused once anyone has started sitting it.
       setNotice({ tone: STATUS.critical, text: error.message });
     } finally {
       setBusyExamId(null);
@@ -839,21 +723,20 @@ export default function ExaminerWorkspace({
       setNotice({ tone: STATUS.good, text: "Result published to the student." });
       refreshAfterMarking();
     } catch (error) {
-      // The 409 here is the "still awaiting review" guard, and its message is
-      // written to be read by an examiner, so it is shown verbatim.
       setNotice({ tone: STATUS.critical, text: error.message });
     }
   };
 
   if (!deepLinkUsed && queueItems.length > 0) {
-    // Derived during render rather than in an effect: the drawer then opens in
-    // the same commit the queue arrives in, instead of flashing the list first.
-    const target = queueItems.find((a) => a.answer_id === Number(initialAnswerId));
-    if (target) setOpenAnswer(target);
+    const linkedAnswer = rawQueueItems.find((answer) => answer.answer_id === Number(initialAnswerId));
+    const target = queueItems.find(
+      (paper) => paper.session_id === (linkedAnswer?.session_id ?? Number(initialAnswerId))
+    );
+    if (target) setOpenSession(target);
     setDeepLinkUsed(true);
   }
 
-  const pendingCount = overview.data?.pending_reviews ?? queueItems.length;
+  const pendingCount = queueItems.length;
   // Drafts that would publish right now, so the badge counts what is
   // actionable rather than how many drafts exist.
   const readyToPublishCount = examItems.filter(
@@ -866,6 +749,34 @@ export default function ExaminerWorkspace({
   // not replace the page with a spinner: that unmounts the tab the examiner is
   // working in and silently discards its filter and selection.
   const firstLoad = loading && !overview.data && !queue.data;
+
+    // -------------------------------------------------------------------------
+    // RENDER MAIN OR SESSION VIEW
+    // -------------------------------------------------------------------------
+
+    if (openSession) {
+      const fallback = data
+        ? {
+            ...openSession,
+            proctor_events: [],
+            answers: rawQueueItems.filter(
+              (answer) => answer.session_id === openSession.session_id && answer.answer_id
+            ),
+          }
+        : null;
+      return (
+        <div className="min-h-screen" style={{ backgroundColor: COLORS.canvas, color: COLORS.ink }}>
+          <SessionGradingView
+            sessionId={openSession.session_id}
+            fallback={fallback}
+            onBack={() => {
+              setOpenSession(null);
+              refreshAfterMarking(); // Refresh queue when coming back
+            }}
+          />
+        </div>
+      );
+    }
 
   return (
     <div className="min-h-screen" style={{ backgroundColor: COLORS.canvas, color: COLORS.ink }}>
@@ -947,25 +858,9 @@ export default function ExaminerWorkspace({
       </header>
 
       <main className="mx-auto max-w-[1280px] px-4 py-5 sm:px-6">
-        {/*
-          The Create exam tab is rendered unconditionally and hidden with CSS
-          rather than being mounted and unmounted with the tab.
-          A half-assembled paper is real work — nineteen questions picked out
-          of a bank — and it lives in this component's state. Unmounting it to
-          glance at the grading queue would throw that away, and publishing
-          reloads the dashboard data, which used to swap this whole region for
-          the spinner below and reset the builder before its own success
-          message could render.
-
-          It also sits outside the loading/failure gate: it reads the question
-          bank directly and does not depend on the dashboard queries, so a slow
-          overview query should not blank the screen an examiner is typing into.
-        */}
         <div hidden={tab !== "create"}>
           <ExamCreationWorkspace
             onCreated={() => {
-              // A new exam changes the exam list, the publish queue and the
-              // overview counts, so refresh what the other tabs read.
               exams.reload();
               overview.reload();
             }}
@@ -989,7 +884,7 @@ export default function ExaminerWorkspace({
                 flagged={flaggedRows}
                 results={resultItems}
                 queue={queueItems}
-                onOpenAnswer={setOpenAnswer}
+                onOpenSession={setOpenSession}
                 onPublish={publish}
               />
             )}
@@ -1003,18 +898,11 @@ export default function ExaminerWorkspace({
               />
             )}
             {tab === "queue" && (
-              <QueueTab queue={queueItems} onOpenAnswer={setOpenAnswer} onBulkAccept={bulkAccept} />
+              <QueueTab queue={queueItems} onOpenSession={setOpenSession} />
             )}
           </>
         )}
       </main>
-
-      <GradingDrawer
-        key={openAnswer?.answer_id ?? "closed"}
-        answer={openAnswer}
-        onClose={() => setOpenAnswer(null)}
-        onSubmit={saveMark}
-      />
     </div>
   );
 }

@@ -39,16 +39,31 @@ import { api } from "../../lib/api";
 import { COLORS, STATUS } from "../../lib/theme";
 import { Badge, Button, Panel } from "../ui/primitives";
 
-// Mirrors STANDARD_TYPE_MIX and STANDARD_PAPER_SIZE in the backend's
-// schemas.py. The backend is the authority — it refuses to publish a standard
-// paper that does not match — so this copy exists only to show progress while
-// the paper is being assembled.
-const STANDARD_MIX = { mcq: 12, short_answer: 5, long_answer: 3 };
-const STANDARD_SIZE = 20;
+// Mirrors STANDARD_PAPER_PRESETS in the backend. The backend remains the
+// authority; this copy lets the examiner see the required shape while the
+// paper is being assembled.
+const STANDARD_MARKS = { mcq: 1, multi_select: 2, short_answer: 2, long_answer: 4, image_upload: 4 };
+const STANDARD_PRESETS = {
+  20: { mix: { mcq: 4, multi_select: 2, short_answer: 2, long_answer: 1, image_upload: 1 }, marks: STANDARD_MARKS },
+  40: { mix: { mcq: 8, multi_select: 4, short_answer: 4, long_answer: 2, image_upload: 2 }, marks: STANDARD_MARKS },
+  60: { mix: { mcq: 12, multi_select: 6, short_answer: 6, long_answer: 3, image_upload: 3 }, marks: STANDARD_MARKS },
+  100: { mix: { mcq: 20, multi_select: 10, short_answer: 10, long_answer: 5, image_upload: 5 }, marks: STANDARD_MARKS },
+};
 
 // Mirrors MINIMUM_PUBLISHED_PAPER_SIZE. Same reasoning: the server refuses,
 // this only shows how far off you are while you work.
 const MINIMUM_SIZE = 20;
+const PAPER_TOTALS = [20, 40, 60, 100];
+
+// Relative weights used only for free-form papers. Standard papers use the
+// explicit 1 / 2 / 4 mark allocation in STANDARD_PRESETS.
+const MARK_WEIGHTS = {
+  mcq: 1,
+  multi_select: 2,
+  short_answer: 2,
+  long_answer: 6,
+  image_upload: 4,
+};
 
 const QUESTION_TYPES = [
   { key: "mcq", label: "Multiple choice", icon: CircleDot, hint: "One correct option" },
@@ -72,6 +87,82 @@ let nextLocalId = 1;
 
 function typeMeta(key) {
   return QUESTION_TYPES.find((t) => t.key === key) || QUESTION_TYPES[0];
+}
+
+function standardPreset(totalMarks) {
+  return STANDARD_PRESETS[Number(totalMarks)] || STANDARD_PRESETS[40];
+}
+
+function standardGroups(totalMarks) {
+  const preset = standardPreset(totalMarks);
+  return [
+    { key: "mcq", label: "Multiple choice", types: ["mcq"], count: preset.mix.mcq, marks: 1 },
+    {
+      key: "two-mark",
+      label: "Multi-select or short answer",
+      types: ["multi_select", "short_answer"],
+      count: preset.mix.multi_select + preset.mix.short_answer,
+      marks: 2,
+    },
+    {
+      key: "four-mark",
+      label: "Long answer or handwritten",
+      types: ["long_answer", "image_upload"],
+      count: preset.mix.long_answer + preset.mix.image_upload,
+      marks: 4,
+    },
+  ];
+}
+
+function groupCount(tally, group) {
+  return group.types.reduce((sum, type) => sum + (tally[type] || 0), 0);
+}
+
+function allocatePaperMarks(paper, totalMarks, standardPaper = false) {
+  if (!paper.length) return [];
+
+  if (standardPaper) {
+    const preset = standardPreset(totalMarks);
+    return paper.map((q) => ({ ...q, examMarks: preset.marks[q.type] || 0 }));
+  }
+
+  const targetUnits = Number(totalMarks) * 2;
+  if (!PAPER_TOTALS.includes(Number(totalMarks)) || targetUnits < paper.length) {
+    return paper.map((q) => ({ ...q, examMarks: 0 }));
+  }
+
+  const weightTotal = paper.reduce((sum, q) => sum + (MARK_WEIGHTS[q.type] || 1), 0);
+  const allocations = paper.map((q, index) => {
+    const exact = (targetUnits * (MARK_WEIGHTS[q.type] || 1)) / weightTotal;
+    return { index, units: Math.max(1, Math.floor(exact)), fraction: exact - Math.floor(exact) };
+  });
+
+  let assigned = allocations.reduce((sum, item) => sum + item.units, 0);
+  const descending = [...allocations].sort((a, b) => b.fraction - a.fraction || a.index - b.index);
+  const ascending = [...allocations].sort((a, b) => a.fraction - b.fraction || b.index - a.index);
+
+  for (let cursor = 0; assigned < targetUnits; cursor += 1, assigned += 1) {
+    descending[cursor % descending.length].units += 1;
+  }
+  for (let cursor = 0; assigned > targetUnits; cursor += 1) {
+    const candidate = ascending[cursor % ascending.length];
+    if (candidate.units > 1) {
+      candidate.units -= 1;
+      assigned -= 1;
+    }
+  }
+
+  return paper.map((q, index) => ({
+    ...q,
+    examMarks: allocations.find((item) => item.index === index).units / 2,
+  }));
+}
+
+function marksByType(paper) {
+  return paper.reduce((totals, q) => {
+    totals[q.type] = (totals[q.type] || 0) + Number(q.examMarks || 0);
+    return totals;
+  }, {});
 }
 
 function blankDraft(type, subject) {
@@ -118,6 +209,10 @@ function validate(settings, paper) {
   if (!settings.subject.trim()) problems.push("The exam needs a subject.");
   if (!Number(settings.duration) || Number(settings.duration) <= 0)
     problems.push("Duration must be more than zero minutes.");
+  if (!PAPER_TOTALS.includes(Number(settings.totalMarks)))
+    problems.push("Total marks must be 20, 40, 60, or 100.");
+  if (paper.length > Number(settings.totalMarks) * 2)
+    problems.push("This paper has too many questions to give each one at least 0.5 marks.");
   const threshold = Number(settings.reviewThreshold);
   if (!Number.isFinite(threshold) || threshold < 0 || threshold > 100)
     problems.push("The review threshold must be between 0 and 100.");
@@ -305,29 +400,33 @@ function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
     }
   };
 
-  /** Top the paper up to the standard 12 / 5 / 3 mix from this subject. */
+  /** Top the paper up to the selected total's standard mix. */
   const fillStandard = async () => {
     setWorking("fill");
     try {
-      const tally = { mcq: 0, short_answer: 0, long_answer: 0 };
+      const preset = standardPreset(settings.totalMarks);
+      const standardMix = preset.mix;
+      const groups = standardGroups(settings.totalMarks);
+      const standardSize = Object.values(standardMix).reduce((sum, count) => sum + count, 0);
+      const tally = Object.fromEntries(Object.keys(standardMix).map((type) => [type, 0]));
       for (const q of paper) if (q.type in tally) tally[q.type] += 1;
 
-      // Questions already on the paper that are not part of the mix still
-      // occupy slots in the twenty. Topping the three types up to 12/5/3 while
-      // ignoring these produced a 22-question paper reported as a standard 20.
-      const offMix = paper.length - (tally.mcq + tally.short_answer + tally.long_answer);
-      const overQuota = Object.entries(STANDARD_MIX)
-        .map(([type, want]) => Math.max(0, tally[type] - want))
+      // Questions outside the selected preset still occupy paper slots, so
+      // they must be removed before the automatic fill can produce the exact
+      // standard shape.
+      const offMix = paper.length - Object.values(tally).reduce((sum, count) => sum + count, 0);
+      const overQuota = groups
+        .map((group) => Math.max(0, groupCount(tally, group) - group.count))
         .reduce((a, b) => a + b, 0);
 
       if (offMix + overQuota > 0) {
         const parts = [];
         if (offMix > 0)
-          parts.push(`${offMix} question(s) outside the mix (multi-select or handwritten)`);
-        if (overQuota > 0) parts.push(`${overQuota} question(s) over a type's reference count`);
+          parts.push(`${offMix} question(s) outside the standard mix`);
+        if (overQuota > 0) parts.push(`${overQuota} question(s) over a section's shared quota`);
         onNotice({
           tone: STATUS.warning,
-          text: `The paper already holds ${parts.join(" and ")}, so topping it up would overshoot ${STANDARD_SIZE}. Remove those first, or clear the paper. Nothing was added.`,
+          text: `The paper already holds ${parts.join(" and ")}, so topping it up would overshoot ${standardSize}. Remove those first, or clear the paper. Nothing was added.`,
         });
         return;
       }
@@ -335,20 +434,24 @@ function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
       const additions = [];
       const shortfalls = [];
 
-      for (const [type, want] of Object.entries(STANDARD_MIX)) {
-        const needed = want - tally[type];
+      for (const group of groups) {
+        const needed = group.count - groupCount(tally, group);
         if (needed <= 0) continue;
-        const params = new URLSearchParams({
-          subject: settings.subject.trim(),
-          question_type: type,
-          limit: "100",
-        });
-        const data = await api.get(`/questions?${params}`);
-        const pool = data.items.filter(
+        const candidates = [];
+        for (const type of group.types) {
+          const params = new URLSearchParams({
+            subject: settings.subject.trim(),
+            question_type: type,
+            limit: "100",
+          });
+          const data = await api.get(`/questions?${params}`);
+          candidates.push(...data.items);
+        }
+        const pool = candidates.filter(
           (q) => !chosen.has(q.id) && !additions.some((a) => a.id === q.id)
         );
         if (pool.length < needed) {
-          shortfalls.push(`${typeMeta(type).label}: need ${needed} more, bank has ${pool.length}`);
+          shortfalls.push(`${group.label}: need ${needed} more, bank has ${pool.length}`);
           continue;
         }
         additions.push(...[...pool].sort(() => Math.random() - 0.5).slice(0, needed));
@@ -364,11 +467,11 @@ function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
       onBulkAdd(additions.map(fromBank));
       const resulting = paper.length + additions.length;
       onNotice(
-        resulting === STANDARD_SIZE
-          ? { tone: STATUS.good, text: `Filled to the standard ${STANDARD_SIZE}-question mix.` }
+        resulting === standardSize
+          ? { tone: STATUS.good, text: `Filled to the standard ${standardSize}-question mix.` }
           : {
               tone: STATUS.warning,
-              text: `Added ${additions.length} question(s); the paper is now ${resulting}, not ${STANDARD_SIZE}.`,
+              text: `Added ${additions.length} question(s); the paper is now ${resulting}, not ${standardSize}.`,
             }
       );
     } catch (err) {
@@ -466,7 +569,7 @@ function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
             ) : (
               <ListChecks className="h-3.5 w-3.5" />
             )}
-            Fill a standard 20
+            Fill standard {Object.values(standardPreset(settings.totalMarks).mix).reduce((sum, count) => sum + count, 0)}
           </Button>
         </div>
       </div>
@@ -835,22 +938,22 @@ function QuestionEditor({ draft, onPatch, onRemove, onAddNew }) {
 /**
  * Quota rows.
  *
- * The three types the house standard is defined over always show a target,
- * because that is the shape an examiner is working towards. Anything else on
- * the paper — multi-select, handwritten — is counted under "other" rather
- * than hidden, so the per-type numbers always add up to the total. A
- * breakdown that silently omits two of five types is worse than none.
+ * Standard papers use shared quotas for interchangeable question types.
  */
-function QuotaRows({ tally, standardPaper }) {
-  const rows = Object.entries(STANDARD_MIX).map(([type, target]) => ({
-    type,
-    label: typeMeta(type).label,
-    have: tally[type] || 0,
-    target: standardPaper ? target : null,
-  }));
-
-  const other = (tally.multi_select || 0) + (tally.image_upload || 0);
-  if (other > 0) rows.push({ type: "other", label: "Other types", have: other, target: null });
+function QuotaRows({ tally, standardPaper, totalMarks }) {
+  const rows = standardPaper
+    ? standardGroups(totalMarks).map((group) => ({
+        type: group.key,
+        label: group.label,
+        have: groupCount(tally, group),
+        target: group.count,
+      }))
+    : QUESTION_TYPES.map(({ key, label }) => ({
+        type: key,
+        label,
+        have: tally[key] || 0,
+        target: null,
+      })).filter((row) => row.have > 0);
 
   return (
     <ul className="space-y-1.5">
@@ -894,9 +997,56 @@ function QuotaRows({ tally, standardPaper }) {
   );
 }
 
+function MarkSplitRows({ paper, totalMarks, standardPaper }) {
+  const split = marksByType(paper);
+  const presentTypes = QUESTION_TYPES.filter((type) => split[type.key]);
+  const standardRows = standardGroups(totalMarks);
+
+  return (
+    <div className="rounded border px-2.5 py-2" style={{ borderColor: COLORS.border, backgroundColor: "#FAFAFA" }}>
+      <div className="mb-1.5 flex items-baseline justify-between gap-2">
+        <span className="text-[11px] font-medium">
+          {standardPaper ? "Standard paper blueprint" : "Automatic grading split"}
+        </span>
+        <span className="text-[11px] font-semibold tabular-nums" style={{ color: COLORS.accentDark }}>
+          {totalMarks} marks
+        </span>
+      </div>
+      {standardPaper ? (
+        <ul className="space-y-1.5">
+          {standardRows.map(({ key, label, count, marks }) => (
+            <li key={key} className="flex items-center justify-between gap-2 text-[10px]">
+              <span style={{ color: COLORS.inkMuted }}>{label}</span>
+              <span className="font-medium tabular-nums">
+                {count} questions × {marks} = {count * marks} marks
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : presentTypes.length ? (
+        <ul className="space-y-1">
+          {presentTypes.map(({ key, label }) => (
+            <li key={key} className="flex items-center justify-between gap-2 text-[10px]">
+              <span style={{ color: COLORS.inkMuted }}>{label}</span>
+              <span className="font-medium tabular-nums">{split[key]} marks</span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-[10px]" style={{ color: COLORS.inkFaint }}>Add questions to see the split.</p>
+      )}
+      <p className="mt-1.5 text-[9px] leading-4" style={{ color: COLORS.inkFaint }}>
+        {standardPaper
+          ? "The required question count grows with the selected paper total."
+          : "Higher-effort question types receive a larger share. Every question is rounded to the nearest 0.5 mark."}
+      </p>
+    </div>
+  );
+}
+
 /** The summary an examiner confirms before the paper goes out to students. */
 function PublishConfirmation({ settings, paper, tally, onBack, onConfirm, busy }) {
-  const totalMarks = paper.reduce((sum, q) => sum + (Number(q.marks) || 0), 0);
+  const totalMarks = paper.reduce((sum, q) => sum + (Number(q.examMarks) || 0), 0);
   const fromBankCount = paper.filter((q) => q.kind === "bank").length;
   const newCount = paper.length - fromBankCount;
 
@@ -906,7 +1056,7 @@ function PublishConfirmation({ settings, paper, tally, onBack, onConfirm, busy }
     ["Duration", `${settings.duration} minutes`],
     ["Questions", `${paper.length} · ${totalMarks} marks`],
     ["Sourced", `${fromBankCount} from the bank, ${newCount} newly written`],
-    ["Shape", settings.standardPaper ? `Standard ${STANDARD_SIZE} (${STANDARD_MIX.mcq}/${STANDARD_MIX.short_answer}/${STANDARD_MIX.long_answer})` : "Free-form"],
+    ["Shape", settings.standardPaper ? `Standard ${paper.length} questions` : "Free-form"],
     ["Negative marking", settings.negativeMarking ? `On · ${settings.multiSelectScoring.replace(/_/g, " ")}` : "Off"],
     ["Flag for review above", `${settings.reviewThreshold} suspicion`],
   ];
@@ -938,8 +1088,14 @@ function PublishConfirmation({ settings, paper, tally, onBack, onConfirm, busy }
       </dl>
 
       <div className="border-t pt-2.5" style={{ borderColor: COLORS.border }}>
-        <QuotaRows tally={tally} standardPaper={settings.standardPaper} />
+        <QuotaRows tally={tally} standardPaper={settings.standardPaper} totalMarks={settings.totalMarks} />
       </div>
+
+      <MarkSplitRows
+        paper={paper}
+        totalMarks={settings.totalMarks}
+        standardPaper={settings.standardPaper}
+      />
 
       <div className="flex gap-2">
         <Button variant="secondary" className="flex-1" onClick={onBack} disabled={busy}>
@@ -984,22 +1140,25 @@ function ExamBuilderPanel({
     return counts;
   }, [paper]);
 
-  const totalMarks = paper.reduce((sum, q) => sum + (Number(q.marks) || 0), 0);
+  const gradedPaper = useMemo(
+    () => allocatePaperMarks(paper, settings.totalMarks, settings.standardPaper),
+    [paper, settings.totalMarks, settings.standardPaper]
+  );
+  const totalMarks = gradedPaper.reduce((sum, q) => sum + (Number(q.examMarks) || 0), 0);
 
-  // What the server actually enforces, checked here so the button and the
-  // endpoint agree. A standard paper is exactly twenty questions carrying at
-  // least one of each of the three types; 12/5/3 is the reference mix the
-  // quota rows aim at, not a requirement. Gating on the exact split made this
-  // screen refuse papers the Publish tab would happily accept — two panels in
-  // one app disagreeing about the same paper.
-  const missingTypes = Object.keys(STANDARD_MIX).filter((t) => (tally[t] || 0) < 1);
-  const complete = settings.standardPaper
-    ? paper.length === STANDARD_SIZE && missingTypes.length === 0
-    : paper.length >= MINIMUM_SIZE;
+  // Keep the button aligned with the server's shared group quotas.
+  const standardMix = standardPreset(settings.totalMarks).mix;
+  const groups = standardGroups(settings.totalMarks);
+  const standardSize = Object.values(standardMix).reduce((sum, count) => sum + count, 0);
+  const incorrectGroups = groups.filter((group) => groupCount(tally, group) !== group.count);
+  const marksAllocatable = paper.length <= Number(settings.totalMarks) * 2;
+  const complete = marksAllocatable && (settings.standardPaper
+    ? paper.length === standardSize && incorrectGroups.length === 0
+    : paper.length >= MINIMUM_SIZE);
 
   const sizeTone = complete
     ? STATUS.good
-    : paper.length > STANDARD_SIZE && settings.standardPaper
+    : paper.length > standardSize && settings.standardPaper
       ? STATUS.critical
       : STATUS.warning;
 
@@ -1027,7 +1186,7 @@ function ExamBuilderPanel({
               {paper.length}
               <span className="text-xs font-normal" style={{ color: COLORS.inkFaint }}>
                 {" "}
-                / {settings.standardPaper ? STANDARD_SIZE : MINIMUM_SIZE}
+                / {settings.standardPaper ? standardSize : MINIMUM_SIZE}
               </span>
             </span>
           </div>
@@ -1035,30 +1194,31 @@ function ExamBuilderPanel({
             <div
               className="h-full rounded-full transition-[width] duration-300"
               style={{
-                width: `${Math.min(100, (paper.length / (settings.standardPaper ? STANDARD_SIZE : MINIMUM_SIZE)) * 100)}%`,
+                width: `${Math.min(100, (paper.length / (settings.standardPaper ? standardSize : MINIMUM_SIZE)) * 100)}%`,
                 backgroundColor: sizeTone.text,
               }}
             />
           </div>
 
           <div className="mt-3">
-            <QuotaRows tally={tally} standardPaper={settings.standardPaper} />
+            <QuotaRows tally={tally} standardPaper={settings.standardPaper} totalMarks={settings.totalMarks} />
           </div>
 
           {!complete && (
             <p className="mt-2.5 text-[10px]" style={{ color: COLORS.inkMuted }}>
-              {!settings.standardPaper
+              {!marksAllocatable
+                ? `A ${settings.totalMarks}-mark paper can contain at most ${Number(settings.totalMarks) * 2} questions because each question carries at least 0.5 marks.`
+                : !settings.standardPaper
                 ? `At least ${MINIMUM_SIZE} questions are needed to publish.`
-                : paper.length !== STANDARD_SIZE
-                  ? `A standard paper is exactly ${STANDARD_SIZE} questions — you have ${paper.length}.`
-                  : `Add at least one ${missingTypes.map((t) => typeMeta(t).label.toLowerCase()).join(" and one ")} question.`}
+                : paper.length !== standardSize
+                  ? `A ${settings.totalMarks}-mark standard paper is exactly ${standardSize} questions — you have ${paper.length}.`
+                  : "Meet the three shared quotas shown in the blueprint."}
             </p>
           )}
 
           {settings.standardPaper && (
             <p className="mt-1 text-[10px]" style={{ color: COLORS.inkFaint }}>
-              The per-type numbers above are the reference mix. Publishing needs the total and at
-              least one of each type, not the exact split.
+              The per-type numbers above are required for a standard paper.
             </p>
           )}
         </div>
@@ -1080,7 +1240,7 @@ function ExamBuilderPanel({
           <div className="p-3.5">
             <PublishConfirmation
               settings={settings}
-              paper={paper}
+              paper={gradedPaper}
               tally={tally}
               busy={!!busy}
               onBack={() => setConfirming(false)}
@@ -1097,7 +1257,7 @@ function ExamBuilderPanel({
                 </p>
               ) : (
                 <ul className="max-h-[280px] overflow-y-auto">
-                  {paper.map((q, index) => {
+                  {gradedPaper.map((q, index) => {
                     const key = q.kind === "bank" ? `b${q.id}` : `d${q.localId}`;
                     const Icon = typeMeta(q.type).icon;
                     return (
@@ -1123,7 +1283,7 @@ function ExamBuilderPanel({
                               {q.kind === "draft" ? "new" : "bank"}
                             </span>
                             <span className="ml-auto text-[10px] tabular-nums" style={{ color: COLORS.inkFaint }}>
-                              {q.marks}m
+                              {q.examMarks}m
                             </span>
                           </span>
                           <span className="mt-0.5 line-clamp-2 block text-[11px]">
@@ -1202,6 +1362,29 @@ function ExamBuilderPanel({
                 </div>
               </div>
 
+              <div>
+                <label className="mb-1 block text-[11px] font-medium" htmlFor="e-total-marks">
+                  Total marks
+                </label>
+                <select
+                  id="e-total-marks"
+                  value={settings.totalMarks}
+                  onChange={(e) => set({ totalMarks: Number(e.target.value) })}
+                  className="w-full rounded border px-2 py-1.5 text-xs outline-none focus:border-[#6264A7]"
+                  style={{ borderColor: COLORS.borderStrong }}
+                >
+                  {PAPER_TOTALS.map((total) => (
+                    <option key={total} value={total}>{total} marks</option>
+                  ))}
+                </select>
+              </div>
+
+              <MarkSplitRows
+                paper={gradedPaper}
+                totalMarks={settings.totalMarks}
+                standardPaper={settings.standardPaper}
+              />
+
               <label
                 className="flex cursor-pointer items-start gap-2 rounded border px-2.5 py-2"
                 style={{
@@ -1218,8 +1401,7 @@ function ExamBuilderPanel({
                 <span>
                   <span className="block text-[11px] font-medium">Standard paper</span>
                   <span className="block text-[10px]" style={{ color: COLORS.inkMuted }}>
-                    Exactly {STANDARD_SIZE} in a {STANDARD_MIX.mcq}/{STANDARD_MIX.short_answer}/
-                    {STANDARD_MIX.long_answer} mix, enforced at publish.
+                    {standardSize} questions across all five types for the selected total.
                   </span>
                 </span>
               </label>
@@ -1299,9 +1481,9 @@ function ExamBuilderPanel({
                   title={
                     complete
                       ? undefined
-                      : settings.standardPaper && paper.length === STANDARD_SIZE
-                        ? `A standard paper needs at least one ${missingTypes.map((t) => typeMeta(t).label.toLowerCase()).join(" and one ")} question.`
-                        : `The paper is ${paper.length} of ${settings.standardPaper ? STANDARD_SIZE : MINIMUM_SIZE} questions.`
+                      : settings.standardPaper && paper.length === standardSize
+                        ? "A standard paper needs the three shared quotas shown above."
+                        : `The paper is ${paper.length} of ${settings.standardPaper ? standardSize : MINIMUM_SIZE} questions.`
                   }
                 >
                   <CheckCircle2 className="h-3.5 w-3.5" /> Publish
@@ -1328,6 +1510,7 @@ export default function ExamCreationWorkspace({ onCreated, onCancel }) {
     title: "",
     subject: "",
     duration: 60,
+    totalMarks: 40,
     reviewThreshold: 40,
     standardPaper: true,
     negativeMarking: false,
@@ -1422,6 +1605,7 @@ export default function ExamCreationWorkspace({ onCreated, onCancel }) {
     setNotice(null);
 
     try {
+      const gradedPaper = allocatePaperMarks(paper, settings.totalMarks, settings.standardPaper);
       // Only drafts are created. Bank questions attach by the id they already
       // have — re-posting them would duplicate the bank row. Drafts a previous
       // attempt already created are reused for the same reason.
@@ -1449,6 +1633,7 @@ export default function ExamCreationWorkspace({ onCreated, onCancel }) {
         title: settings.title.trim(),
         subject: settings.subject.trim(),
         duration_minutes: Number(settings.duration),
+        total_marks: Number(settings.totalMarks),
         standard_paper: settings.standardPaper,
         negative_marking_enabled: settings.negativeMarking,
         multi_select_scoring: settings.multiSelectScoring,
@@ -1466,7 +1651,11 @@ export default function ExamCreationWorkspace({ onCreated, onCancel }) {
       }
 
       await api.put(`/exams/${exam.id}/questions`, {
-        questions: ids.map((question_id, order_index) => ({ question_id, order_index })),
+        questions: ids.map((question_id, order_index) => ({
+          question_id,
+          order_index,
+          marks_override: gradedPaper[order_index].examMarks,
+        })),
       });
 
       if (publish) await api.post(`/exams/${exam.id}/publish`);

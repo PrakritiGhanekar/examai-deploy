@@ -69,7 +69,7 @@ export default function RegisterPage() {
           <h1 className="text-xl font-semibold text-[#242424] tracking-tight">
             Exam<span className="text-[#6264A7]">AI</span>
           </h1>
-          <p className="text-xs text-[#616161] mt-1">Create your student account</p>
+          <p className="text-xs text-[#616161] mt-1">Create your invited account</p>
         </div>
 
         <div className="bg-white border border-[#E1E1E1] rounded-lg shadow-sm p-7">

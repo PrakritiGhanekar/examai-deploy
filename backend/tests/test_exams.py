@@ -63,6 +63,21 @@ def test_create_exam(client, admin_headers):
     assert exam["title"] == EXAM_PAYLOAD["title"]
     assert exam["duration_minutes"] == 60
     assert exam["is_published"] is False
+    assert exam["total_marks"] == 20
+
+
+def test_exam_total_must_use_a_supported_scale(client, admin_headers):
+    res = client.post(
+        "/exams",
+        json={**EXAM_PAYLOAD, "total_marks": 30},
+        headers=admin_headers,
+    )
+    assert res.status_code == 422
+
+
+def test_examiner_can_choose_supported_total_marks(client, admin_headers):
+    exam = make_exam(client, admin_headers, total_marks=100)
+    assert exam["total_marks"] == 100
 
 
 def test_examiner_can_create_exam(client, examiner_headers):
@@ -455,6 +470,30 @@ def test_publish_exam_with_questions(client, admin_headers):
     res = client.post(f"/exams/{exam['id']}/publish", headers=admin_headers)
     assert res.status_code == 200, res.text
     assert res.json()["is_published"] is True
+
+
+def test_publish_requires_question_marks_to_match_selected_total(client, admin_headers):
+    exam = make_exam(client, admin_headers, total_marks=40)
+    question_ids = attach_full_paper(client, admin_headers, exam["id"])
+
+    refused = client.post(f"/exams/{exam['id']}/publish", headers=admin_headers)
+    assert refused.status_code == 409
+    assert "carries 20 marks" in refused.json()["detail"]
+    assert "selected total is 40" in refused.json()["detail"]
+
+    attached = client.put(
+        f"/exams/{exam['id']}/questions",
+        json={
+            "questions": [
+                {"question_id": qid, "order_index": index, "marks_override": 2}
+                for index, qid in enumerate(question_ids)
+            ]
+        },
+        headers=admin_headers,
+    )
+    assert attached.status_code == 200, attached.text
+    published = client.post(f"/exams/{exam['id']}/publish", headers=admin_headers)
+    assert published.status_code == 200, published.text
 
 
 def test_publishing_a_paper_below_the_minimum_is_refused(client, admin_headers):

@@ -5,12 +5,6 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { GraduationCap, Loader2, Eye, EyeOff, AlertCircle } from "lucide-react";
 
-const DEMO_ACCOUNTS = [
-  { email: "admin@examai.io", password: "admin123", role: "Admin" },
-  { email: "examiner@examai.io", password: "examiner123", role: "Examiner" },
-  { email: "student@examai.io", password: "student123", role: "Student" },
-];
-
 const ROLE_HOME = {
   Admin: "/admin",
   Examiner: "/examiner",
@@ -51,17 +45,11 @@ export default function LoginPage() {
       const destination = ROLE_HOME[data.user.role] || "/";
       router.push(destination);
       router.refresh();
-    } catch (err) {
+    } catch {
       setError("Could not reach the server. Is the backend running?");
     } finally {
       setIsSubmitting(false);
     }
-  }
-
-  function fillDemo(u) {
-    setEmail(u.email);
-    setPassword(u.password);
-    setError("");
   }
 
   return (
@@ -81,7 +69,7 @@ export default function LoginPage() {
         {/* Card */}
         <div className="bg-white border border-[#E1E1E1] rounded-lg shadow-sm p-7">
           <h2 className="text-sm font-medium text-[#242424] mb-1">Sign in to your account</h2>
-          <p className="text-xs text-[#616161] mb-5">Use your institution-issued credentials.</p>
+          <p className="text-xs text-[#616161] mb-5">Sign in with your own registered email and password.</p>
 
           <form onSubmit={handleSubmit} className="space-y-4" noValidate>
             <div>
@@ -166,21 +154,6 @@ export default function LoginPage() {
             </p>
           </div>
 
-          <div className="mt-4 pt-4 border-t border-[#E1E1E1]">
-            <p className="text-[11px] text-[#616161] mb-2">Quick demo login:</p>
-            <div className="flex gap-2 flex-wrap">
-              {DEMO_ACCOUNTS.map((u) => (
-                <button
-                  key={u.role}
-                  type="button"
-                  onClick={() => fillDemo(u)}
-                  className="text-[11px] px-2.5 py-1 rounded-md border border-[#E1E1E1] bg-white hover:bg-gray-50 transition"
-                >
-                  {u.role}
-                </button>
-              ))}
-            </div>
-          </div>
         </div>
 
         <p className="text-center text-[11px] text-[#616161] mt-5">

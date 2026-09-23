@@ -19,7 +19,10 @@ from typing import Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
-UPLOAD_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "uploads")
+UPLOAD_DIR = os.environ.get(
+    "EXAMAI_UPLOAD_DIR",
+    os.path.join(os.path.dirname(os.path.dirname(__file__)), "uploads"),
+)
 ANSWERS_SUBDIR = "answers"
 THUMBS_SUBDIR = "thumbs"
 

@@ -78,7 +78,10 @@ export default function GradingDrawer({ answer, onClose, onSubmit }) {
   const numericScore = score === "" ? null : Number(score);
   const overMax = numericScore !== null && numericScore > answer.max_marks;
   const negative = numericScore !== null && numericScore < 0;
-  const invalid = overMax || negative || (touched && numericScore === null);
+
+  // Enforce whole numbers or 0.5
+  const isAllowedFraction = numericScore !== null && (numericScore % 0.5 === 0);
+  const invalid = overMax || negative || !isAllowedFraction || (touched && numericScore === null);
 
   const acceptSuggestion = () => {
     if (answer.ai_score === null || answer.ai_score === undefined) return;
@@ -88,7 +91,7 @@ export default function GradingDrawer({ answer, onClose, onSubmit }) {
 
   const submit = () => {
     setTouched(true);
-    if (numericScore === null || overMax || negative) return;
+    if (numericScore === null || overMax || negative || !isAllowedFraction) return;
     onSubmit?.({ answer_id: answer.answer_id, final_score: numericScore, examiner_comment: comment || null });
   };
 
@@ -363,6 +366,11 @@ export default function GradingDrawer({ answer, onClose, onSubmit }) {
               A mark cannot be negative.
             </p>
           )}
+          {numericScore !== null && !overMax && !negative && !isAllowedFraction && (
+            <p className="mt-2 text-[11px]" style={{ color: STATUS.critical.text }}>
+              Marks must be whole numbers or multiples of 0.5.
+            </p>
+          )}
 
           <div className="mt-3 flex items-center justify-between gap-3">
             <p className="text-[11px]" style={{ color: COLORS.inkFaint }}>
@@ -372,7 +380,7 @@ export default function GradingDrawer({ answer, onClose, onSubmit }) {
               <Button variant="secondary" onClick={onClose}>
                 Cancel
               </Button>
-              <Button variant="primary" onClick={submit} disabled={numericScore === null || overMax || negative}>
+              <Button variant="primary" onClick={submit} disabled={numericScore === null || invalid}>
                 Save mark
               </Button>
             </div>

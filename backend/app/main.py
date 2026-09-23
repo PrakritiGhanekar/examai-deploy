@@ -10,6 +10,7 @@ from . import models, schemas
 from .auth import create_access_token, get_current_user, require_role, verify_password
 from .database import get_db
 from .routers import (
+    admin_router,
     attempt_router,
     dashboard_router,
     exams_router,
@@ -47,16 +48,24 @@ app = FastAPI(title="ExamAI API", lifespan=lifespan)
 # Allow the Next.js dev server to call this API.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
+    allow_origins=["http://localhost:3000", "http://localhost:3001", "http://127.0.0.1:3001"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 # Serve uploaded question/answer images at /uploads/<filename>
-UPLOAD_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "uploads")
+UPLOAD_DIR = os.environ.get(
+    "EXAMAI_UPLOAD_DIR",
+    os.path.join(os.path.dirname(os.path.dirname(__file__)), "uploads"),
+)
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
+
+
+@app.get("/health", tags=["system"])
+def health_check():
+    return {"status": "ok"}
 
 
 # ---------------------------------------------------------------------------
@@ -66,7 +75,7 @@ app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
 @app.post("/auth/login", response_model=schemas.TokenResponse)
 def login(payload: schemas.LoginRequest, db: Session = Depends(get_db)):
     user = db.query(models.User).filter(models.User.email == payload.email).first()
-    if not user or not verify_password(payload.password, user.hashed_password):
+    if not user or not user.is_active or not verify_password(payload.password, user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",
@@ -98,3 +107,4 @@ app.include_router(proctor_router.router)
 app.include_router(grading_router.router)
 app.include_router(dashboard_router.router)
 app.include_router(registration_router.router)
+app.include_router(admin_router.router)

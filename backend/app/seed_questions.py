@@ -1,1105 +1,410 @@
 """
-Seed the question bank for ExamAI's four core subjects.
+Seed the question bank with 65 questions per subject × 4 subjects = 260 questions.
 
-Run it once the schema is up to date:
+Per subject:
+  20 MCQ          (1 mark each)
+  10 multi-select (2 marks each)
+  15 short-answer (2 marks each)
+  10 long-answer  (5 marks each)
+  10 image_upload (5 marks each)
 
-    alembic upgrade head
+Run with:
     python -m app.seed_questions
-
-Idempotent by subject: a subject that already has at least one question in the
-bank is skipped untouched, so a second run inserts nothing and adding a fifth
-subject later only inserts that one.
-
-Each subject carries 30 questions - 18 mcq, 7 short_answer, 5 long_answer -
-deliberately more than the 20 an exam draws, so two students sitting the same
-randomised exam are not handed identical papers. Every short_answer and
-long_answer has a model_answer: the Weeks 3-4 AI marking has nothing to grade
-against without one.
 """
-
-from typing import Dict, List, Optional
-
-from sqlalchemy.orm import Session
 
 from .database import SessionLocal
 from .models import Difficulty, Option, Question, QuestionType, Role, User
 
-# Short aliases keep the question tables below readable.
-EASY = Difficulty.easy
-MED = Difficulty.medium
-HARD = Difficulty.hard
+db = SessionLocal()
 
-# MCQs are worth one mark; subjective answers are worth more because they take
-# longer to write and are marked against a rubric rather than a key.
-MCQ_MARKS = 1.0
-SHORT_MARKS = 4.0
-LONG_MARKS = 9.0
+try:
+    admin = db.query(User).filter(User.role == Role.admin).first()
+    admin_id = admin.id if admin else None
 
+    def add_mcq(subject, topic, prompt, options, correct_index, difficulty=Difficulty.medium):
+        q = Question(subject=subject, topic=topic, question_type=QuestionType.mcq,
+                     difficulty=difficulty, prompt=prompt, max_marks=1, created_by=admin_id)
+        db.add(q); db.flush()
+        for i, text in enumerate(options):
+            db.add(Option(question_id=q.id, text=text, is_correct=(i == correct_index)))
 
-def mcq(topic: str, difficulty: Difficulty, prompt: str, options: List[str], correct: int) -> dict:
-    """Single-correct-answer question. `correct` indexes into `options`."""
-    return {
-        "topic": topic,
-        "question_type": QuestionType.mcq,
-        "difficulty": difficulty,
-        "prompt": prompt,
-        "max_marks": MCQ_MARKS,
-        "options": [{"text": text, "is_correct": i == correct} for i, text in enumerate(options)],
-    }
+    def add_multi(subject, topic, prompt, options, correct_indices, difficulty=Difficulty.medium):
+        q = Question(subject=subject, topic=topic, question_type=QuestionType.multi_select,
+                     difficulty=difficulty, prompt=prompt, max_marks=2, created_by=admin_id)
+        db.add(q); db.flush()
+        for i, text in enumerate(options):
+            db.add(Option(question_id=q.id, text=text, is_correct=(i in correct_indices)))
 
+    def add_short(subject, topic, prompt, model_answer, difficulty=Difficulty.medium):
+        db.add(Question(subject=subject, topic=topic, question_type=QuestionType.short_answer,
+                        difficulty=difficulty, prompt=prompt, max_marks=2,
+                        model_answer=model_answer, created_by=admin_id))
 
-def short(topic: str, difficulty: Difficulty, prompt: str, model_answer: str) -> dict:
-    return {
-        "topic": topic,
-        "question_type": QuestionType.short_answer,
-        "difficulty": difficulty,
-        "prompt": prompt,
-        "max_marks": SHORT_MARKS,
-        "model_answer": model_answer,
-    }
+    def add_long(subject, topic, prompt, model_answer, difficulty=Difficulty.medium):
+        db.add(Question(subject=subject, topic=topic, question_type=QuestionType.long_answer,
+                        difficulty=difficulty, prompt=prompt, max_marks=5,
+                        model_answer=model_answer, created_by=admin_id))
 
+    def add_image(subject, topic, prompt, difficulty=Difficulty.medium):
+        db.add(Question(subject=subject, topic=topic, question_type=QuestionType.image_upload,
+                        difficulty=difficulty, prompt=prompt, max_marks=5, created_by=admin_id))
 
-def essay(topic: str, difficulty: Difficulty, prompt: str, model_answer: str) -> dict:
-    return {
-        "topic": topic,
-        "question_type": QuestionType.long_answer,
-        "difficulty": difficulty,
-        "prompt": prompt,
-        "max_marks": LONG_MARKS,
-        "model_answer": model_answer,
-    }
+    def subject_count(subject):
+        return db.query(Question).filter(Question.subject == subject).count()
 
+    # =========================================================================
+    # PYTHON
+    # =========================================================================
+    S = "Python"
+    if subject_count(S) == 0:
+        print(f"Seeding {S}...")
 
-# ---------------------------------------------------------------------------
-# Python
-# ---------------------------------------------------------------------------
+        # MCQ (20)
+        add_mcq(S,"Basics","What is the output of type(3.14)?",["<class 'int'>","<class 'float'>","<class 'double'>","<class 'number'>"],1,Difficulty.easy)
+        add_mcq(S,"Basics","Which keyword defines a function in Python?",["func","define","def","function"],2,Difficulty.easy)
+        add_mcq(S,"Data Structures","Which of the following is immutable?",["list","dict","set","tuple"],3,Difficulty.easy)
+        add_mcq(S,"OOP","What does __init__ represent in a Python class?",["A destructor","A class variable","The constructor method","A static method"],2,Difficulty.easy)
+        add_mcq(S,"Basics","What will len('hello') return?",["4","5","6","Error"],1,Difficulty.easy)
+        add_mcq(S,"Basics","Which operator is used for exponentiation in Python?",["^","**","//","%%"],1,Difficulty.medium)
+        add_mcq(S,"Data Structures","Time complexity of appending to a Python list?",["O(1) amortized","O(n)","O(log n)","O(n^2)"],0,Difficulty.medium)
+        add_mcq(S,"File Handling","Which file mode opens a file for both reading and writing?",["r","w","r+","a"],2,Difficulty.medium)
+        add_mcq(S,"OOP","Which method is called when an object is deleted?",["__del__","__remove__","__end__","__destroy__"],0,Difficulty.medium)
+        add_mcq(S,"Exceptions","Which statement manually raises an exception?",["throw","raise","error","except"],1,Difficulty.medium)
+        add_mcq(S,"Modules","What does 'import os' allow?",["Work with HTML","Access OS interfaces","Perform math operations","Read JSON"],1,Difficulty.medium)
+        add_mcq(S,"Decorators","A decorator takes a function and returns a ___.",["string","class","function","module"],2,Difficulty.medium)
+        add_mcq(S,"Comprehensions","What does [x**2 for x in range(5)] return?",["[0,1,4,9,16]","[1,4,9,16,25]","[0,1,2,3,4]","[0,2,4,6,8]"],0,Difficulty.medium)
+        add_mcq(S,"Generators","Which keyword creates a generator?",["return","yield","generate","produce"],1,Difficulty.hard)
+        add_mcq(S,"Concurrency","Which module provides threading support?",["concurrency","parallel","threading","process"],2,Difficulty.hard)
+        add_mcq(S,"Data Structures","Worst-case time complexity of dict lookup?",["O(1)","O(log n)","O(n)","O(n^2)"],2,Difficulty.hard)
+        add_mcq(S,"OOP","What is multiple inheritance?",["A class with multiple methods","A class inheriting from more than one base class","A method with multiple arguments","Inheriting from abstract class"],1,Difficulty.hard)
+        add_mcq(S,"Closures","What is a closure in Python?",["Function with no return","Nested function capturing outer scope variables","Class with private attrs","Module-level constant"],1,Difficulty.hard)
+        add_mcq(S,"Testing","Which module is used for unit testing?",["testtools","unittest","nose","jasmine"],1,Difficulty.hard)
+        add_mcq(S,"Memory","The GIL primarily affects?",["Disk I/O","Network calls","Multi-threaded CPU tasks","Memory allocation"],2,Difficulty.hard)
 
-PYTHON = [
-    mcq("Built-in types", EASY,
-        "What does len(\"hello\") return?",
-        ["4", "5", "6", "It raises a TypeError"], 1),
-    mcq("Syntax", EASY,
-        "Which keyword begins a function definition in Python?",
-        ["func", "define", "def", "function"], 2),
-    mcq("Numbers", EASY,
-        "In Python 3, what is the type of the result of 3 / 2?",
-        ["int", "float", "Decimal", "complex"], 1),
-    mcq("Built-in types", EASY,
-        "Which of these built-in types is mutable?",
-        ["str", "tuple", "frozenset", "list"], 3),
-    mcq("Sequences", EASY,
-        "What does [10, 20, 30][-1] evaluate to?",
-        ["10", "20", "30", "IndexError"], 2),
-    mcq("Sequences", EASY,
-        "Which list method appends a single element to the end of a list?",
-        ["append", "extend", "insert", "add"], 0),
-    mcq("Comprehensions", MED,
-        "What does [x * x for x in range(4)] produce?",
-        ["[1, 4, 9, 16]", "[0, 1, 4, 9]", "[0, 1, 2, 3]", "[0, 1, 4, 9, 16]"], 1),
-    mcq("Dictionaries", MED,
-        "Given d = {\"a\": 1}, what does d.get(\"b\", 0) return?",
-        ["KeyError", "None", "0", "False"], 2),
-    mcq("Functions", MED,
-        "In def f(items=[]): items.append(1); return items, what happens across repeated calls to f()?",
-        [
-            "A fresh empty list is created on every call",
-            "The same list object is reused, so it grows on every call",
-            "Python raises a SyntaxError for mutable defaults",
-            "The default is deep-copied on every call",
-        ], 1),
-    mcq("Context managers", MED,
-        "What does the with statement guarantee?",
-        [
-            "The block runs in a separate thread",
-            "The context manager's __exit__ runs even if the block raises",
-            "Exceptions inside the block are silently swallowed",
-            "The block runs only if no exception was raised earlier",
-        ], 1),
-    mcq("Functions", MED,
-        "In a function signature, what does *args collect?",
-        [
-            "Keyword arguments, into a dict",
-            "Extra positional arguments, into a tuple",
-            "Extra positional arguments, into a list",
-            "Default values, into a tuple",
-        ], 1),
-    mcq("Built-in types", MED,
-        "Which statement about tuples is true?",
-        [
-            "They are immutable and may hold values of mixed types",
-            "They are mutable but may only hold one type",
-            "They cannot be nested",
-            "They support append() but not insert()",
-        ], 0),
-    mcq("Strings", MED,
-        "What does \"a,b,,c\".split(\",\") return?",
-        [
-            "['a', 'b', 'c']",
-            "['a', 'b', '', 'c']",
-            "['a', 'b', None, 'c']",
-            "['a,b,,c']",
-        ], 1),
-    mcq("Sequences", MED,
-        "Given a = [1, 2, 3] and b = a[:], what happens when b[0] is reassigned?",
-        [
-            "a[0] changes too, because the slice is a view",
-            "a is unchanged, because the slice made a new list",
-            "A TypeError is raised",
-            "Both a and b become empty",
-        ], 1),
-    mcq("Concurrency", HARD,
-        "What does CPython's Global Interpreter Lock prevent?",
-        [
-            "Two processes writing to the same file at once",
-            "Two threads in one process executing Python bytecode at the same time",
-            "A thread from being interrupted mid-statement",
-            "Deadlocks between threads",
-        ], 1),
-    mcq("Numbers", HARD,
-        "What does print(0.1 + 0.2 == 0.3) output?",
-        ["True", "False", "0.30000000000000004", "It raises a ValueError"], 1),
-    mcq("Classes", HARD,
-        "Which decorator makes a method callable on the class itself and passes the class as its first argument?",
-        ["@staticmethod", "@property", "@classmethod", "@abstractmethod"], 2),
-    mcq("Generators", HARD,
-        "What happens when you call a function whose body contains a yield?",
-        [
-            "The body runs immediately and returns the first yielded value",
-            "A generator object is returned and the body does not run yet",
-            "A TypeError is raised unless the call is inside a for loop",
-            "The body runs to completion and returns a list of yielded values",
-        ], 1),
+        # Multi-select (10)
+        add_multi(S,"Data Structures","Which are valid Python data types? (select all)",["int","char","float","bool","pointer"],[0,2,3],Difficulty.easy)
+        add_multi(S,"OOP","Which are features of OOP? (select all)",["Encapsulation","Compilation","Polymorphism","Inheritance","Recursion"],[0,2,3],Difficulty.medium)
+        add_multi(S,"Exceptions","Which are built-in Python exceptions? (select all)",["ValueError","NullPointerException","KeyError","TypeError","OutOfBoundsException"],[0,2,3],Difficulty.medium)
+        add_multi(S,"Basics","Valid ways to create a list? (select all)",["x = []","x = list()","x = {}","x = [1,2,3]","x = new list()"],[0,1,3],Difficulty.easy)
+        add_multi(S,"Modules","Which are standard library modules? (select all)",["os","sys","numpy","json","django"],[0,1,3],Difficulty.medium)
+        add_multi(S,"Comprehensions","Which comprehension types does Python support? (select all)",["list","dict","set","tuple","array"],[0,1,2],Difficulty.medium)
+        add_multi(S,"OOP","Valid Python access modifiers? (select all)",["public (no prefix)","private (__prefix)","protected (_prefix)","static","abstract"],[0,1,2],Difficulty.hard)
+        add_multi(S,"Concurrency","Which support concurrency in Python? (select all)",["threading","multiprocessing","asyncio","GIL","subprocess"],[0,1,2],Difficulty.hard)
+        add_multi(S,"File Handling","Which file modes allow writing? (select all)",["r","w","a","r+","rb"],[1,2,3],Difficulty.medium)
+        add_multi(S,"Data Structures","Which Python structures maintain insertion order? (select all)",["list","set","dict (3.7+)","tuple","frozenset"],[0,2,3],Difficulty.hard)
 
-    short("Built-in types", EASY,
-          "State two differences between a Python list and a Python tuple.",
-          "A list is mutable: elements can be added, removed or reassigned after creation. A tuple is "
-          "immutable, so it cannot be changed once built. Because a tuple of hashable items is itself "
-          "hashable, a tuple can be used as a dictionary key or set member while a list cannot. Lists "
-          "are the usual choice for a homogeneous, growing collection; tuples for a fixed-size record."),
-    short("Style", EASY,
-          "What is PEP 8, and name two conventions it sets out.",
-          "PEP 8 is the official style guide for Python code. Conventions it defines include four "
-          "spaces per indentation level, snake_case for function and variable names, CapWords for "
-          "class names, a maximum line length of 79 characters, and two blank lines between "
-          "top-level definitions. Any two of these earn full credit."),
-    short("Classes", MED,
-          "What is the purpose of the __init__ method?",
-          "__init__ is the initialiser: Python calls it automatically just after a new instance has "
-          "been created, so it can set the instance's starting attribute values. It receives the new "
-          "instance as self plus whatever arguments were passed to the class call. It is not the "
-          "constructor in the strict sense - __new__ allocates the object - and it must return None."),
-    short("Tooling", MED,
-          "What is a virtual environment and why would you use one per project?",
-          "A virtual environment is an isolated directory holding its own Python interpreter link and "
-          "its own site-packages. Installing into it leaves the system Python untouched. One per "
-          "project means two projects can depend on different, incompatible versions of the same "
-          "library, and the exact dependency set can be captured with pip freeze and reproduced "
-          "elsewhere."),
-    short("Copying", MED,
-          "Explain the difference between a shallow copy and a deep copy.",
-          "A shallow copy creates a new outer container but stores references to the same inner "
-          "objects, so mutating a nested object is visible through both copies. A deep copy "
-          "recursively copies the nested objects too, so the two structures share nothing and can be "
-          "mutated independently. copy.copy() does the former and copy.deepcopy() the latter; a deep "
-          "copy costs more time and memory."),
-    short("Scope", HARD,
-          "Describe the LEGB rule for name resolution.",
-          "When a name is read, Python searches four scopes in order: Local (names bound in the "
-          "current function), Enclosing (the local scope of any enclosing function, for closures), "
-          "Global (module level) and Built-in (the builtins module). The first match wins and the "
-          "search stops. Assigning to a name makes it local unless global or nonlocal is declared."),
-    short("Typing", HARD,
-          "What is duck typing, and what does it mean for how you write Python functions?",
-          "Duck typing means an object's suitability is decided by the methods and attributes it "
-          "actually provides, not by its declared class - if it supports the operations used, it "
-          "works. In practice a function should depend on behaviour, for example that its argument "
-          "is iterable or has a .read() method, rather than checking isinstance against a concrete "
-          "type, which keeps it usable with any compatible object."),
+        # Short answer (15)
+        add_short(S,"Basics","What is the difference between a list and a tuple?","Lists are mutable; tuples are immutable. Lists use [], tuples use ().",Difficulty.easy)
+        add_short(S,"Basics","What is PEP 8?","PEP 8 is Python's official style guide covering naming, indentation (4 spaces), line length, and code layout conventions.",Difficulty.easy)
+        add_short(S,"Basics","What does the pass statement do?","pass is a no-operation placeholder that makes an empty block syntactically valid without performing any action.",Difficulty.easy)
+        add_short(S,"OOP","What is the purpose of self in class methods?","self refers to the current instance, allowing methods to access and modify the object's attributes and call other methods.",Difficulty.easy)
+        add_short(S,"Data Structures","What is a Python dictionary?","An insertion-ordered (3.7+) collection of unique-key/value pairs. Keys must be immutable; values can be any type.",Difficulty.easy)
+        add_short(S,"Exceptions","What is the purpose of try-except?","try-except handles exceptions: risky code goes in try; the except block catches and handles errors to prevent crashes.",Difficulty.medium)
+        add_short(S,"Generators","Difference between a generator and a list?","Generators are lazy — producing values on demand without storing all in memory. Lists store everything upfront. Generators are memory-efficient.",Difficulty.medium)
+        add_short(S,"Decorators","What does a Python decorator do?","A decorator wraps a function to extend its behaviour without changing its source code. It takes the function, adds logic in a wrapper, and returns the wrapper.",Difficulty.medium)
+        add_short(S,"Modules","Difference between 'import module' and 'from module import name'?","import module loads the whole module (use dot notation). from module import name brings a specific name directly into the namespace.",Difficulty.medium)
+        add_short(S,"Memory","What is garbage collection in Python?","Python uses reference counting to free memory when refcount hits 0. The gc module handles cyclic references that refcounting cannot resolve.",Difficulty.medium)
+        add_short(S,"OOP","What is method overriding?","A subclass defines a method with the same name as a parent method, replacing the parent's version when called on a subclass object.",Difficulty.medium)
+        add_short(S,"Closures","What is a lambda function?","An anonymous single-expression function defined with lambda. It can take multiple parameters but only one expression whose result is returned.",Difficulty.medium)
+        add_short(S,"Concurrency","What is the Global Interpreter Lock (GIL)?","A mutex in CPython allowing only one thread to execute bytecode at a time. Prevents true CPU parallelism for threads but doesn't affect I/O-bound tasks or multiprocessing.",Difficulty.hard)
+        add_short(S,"Data Structures","How does Python implement a dict internally?","Python dicts use a hash table with open addressing. Keys are hashed to indices; the table resizes when load factor exceeds ~2/3, keeping O(1) average access.",Difficulty.hard)
+        add_short(S,"Testing","Difference between assertEqual and assertIs in unittest?","assertEqual checks value equality (==). assertIs checks reference identity (is). assertEqual([1],[1]) passes; assertIs([1],[1]) fails.",Difficulty.hard)
 
-    essay("Exceptions", MED,
-          "Explain exception handling in Python. Cover try, except, else and finally, and say when "
-          "defining a custom exception class is worthwhile.",
-          "Code that may fail goes in the try block. Each except clause names the exception types it "
-          "handles and runs only if a matching exception is raised; clauses are tested in order, so "
-          "specific types must precede general ones. The optional else block runs only when the try "
-          "block completed without raising, which keeps code that must not be guarded out of the try. "
-          "The finally block always runs - on success, on a handled exception, on an unhandled one, "
-          "and on return - and is where cleanup such as closing a file or releasing a lock belongs, "
-          "though a context manager usually expresses that better. A bare except: is poor practice "
-          "because it also catches KeyboardInterrupt and SystemExit. A custom exception subclassing "
-          "Exception is worthwhile when callers need to distinguish a failure specific to your "
-          "library from unrelated built-in errors, so they can catch precisely that condition; the "
-          "class can also carry structured attributes describing what failed."),
-    essay("Identity and equality", MED,
-          "Explain the difference between is and ==, giving an example of each, and describe the "
-          "interning behaviour that makes this confusing for small integers and short strings.",
-          "== calls __eq__ and asks whether two objects are considered equal in value; is asks "
-          "whether two names refer to the very same object in memory. [1, 2] == [1, 2] is True while "
-          "[1, 2] is [1, 2] is False, because two separate lists hold equal contents. is should be "
-          "used for singletons - x is None is the correct idiom, since a custom __eq__ could make "
-          "== None misbehave. The confusion arises from interning: CPython caches small integers "
-          "(roughly -5 to 256) and reuses string literals that look like identifiers, so a = 100; "
-          "b = 100; a is b is True, while a = 1000; b = 1000; a is b is typically False. That "
-          "caching is an implementation detail, not a language guarantee, so code must never rely "
-          "on it and must compare values with ==."),
-    essay("Decorators", HARD,
-          "Explain what a decorator is, how the @ syntax desugars, and write out the order in which "
-          "code runs when a decorated function is called.",
-          "A decorator is a callable that takes a function and returns a replacement, used to add "
-          "behaviour without editing the original body. @log above def f(): ... is exactly "
-          "f = log(f) evaluated immediately after the def, so the decorator runs once at definition "
-          "time and the name f is rebound to whatever it returned. A typical decorator defines an "
-          "inner wrapper that accepts *args and **kwargs, does its work before and after calling the "
-          "original, and returns the original's result; functools.wraps copies __name__, __doc__ and "
-          "similar metadata onto the wrapper so introspection still works. At call time the order is: "
-          "the caller invokes the name, which is the wrapper; the wrapper's pre-work runs; the "
-          "original function runs; the wrapper's post-work runs; the wrapper returns. Stacked "
-          "decorators apply bottom-up at definition time, so the topmost one is the outermost wrapper "
-          "and its pre-work runs first. A decorator that itself takes arguments needs a third layer: "
-          "the outer call returns the actual decorator."),
-    essay("Iteration", HARD,
-          "Explain the iterator protocol and how generators implement it. Describe the memory "
-          "advantage generators give over building a list.",
-          "An iterable is any object with __iter__ returning an iterator. An iterator has __next__, "
-          "which returns the next item or raises StopIteration when exhausted, and an __iter__ that "
-          "returns itself. A for loop calls iter() once, then next() repeatedly, and stops on "
-          "StopIteration. A generator function - any function containing yield - returns a generator "
-          "object that implements this protocol automatically. Calling it does not run the body; the "
-          "body advances only when next() is called, runs to the next yield, hands back that value "
-          "and freezes, keeping local variables and the instruction pointer alive until resumed. "
-          "Returning from the body raises StopIteration. The memory advantage is that only one item "
-          "exists at a time: reading a ten-million-line file with a generator holds a single line, "
-          "whereas building a list holds all ten million. This makes generators suitable for streams "
-          "of unknown or unbounded length, at the cost of being single-pass and not indexable."),
-    essay("Memory management", HARD,
-          "Explain how CPython manages memory. Cover reference counting, why it alone is not "
-          "sufficient, and what the cyclic garbage collector adds.",
-          "Every CPython object carries a count of how many references point at it. Binding a new "
-          "name, appending to a container or passing to a function increments it; a name going out of "
-          "scope, being reassigned or deleted decrements it. When the count reaches zero the object "
-          "is freed immediately and its own references are decremented in turn, which is why CPython "
-          "reclaims most memory promptly and deterministically. Reference counting alone cannot "
-          "reclaim reference cycles: if a refers to b and b refers to a, both counts stay at one even "
-          "after every outside name is gone, so the pair leaks. The cyclic garbage collector exists "
-          "for exactly this. It tracks container objects that can participate in cycles, and "
-          "periodically finds groups whose references come only from inside the group, then frees "
-          "them. It is generational - objects are placed in one of three generations, new objects are "
-          "examined most often, and survivors are promoted - on the observation that most objects die "
-          "young, so scanning old objects rarely keeps the cost low. The gc module exposes manual "
-          "collection and can be disabled if an application's allocation pattern is known to be "
-          "acyclic."),
-]
+        # Long answer (10)
+        add_long(S,"OOP","Explain the four pillars of OOP with Python examples.","(1) Encapsulation: bundling data+methods, hiding internals with _ and __. (2) Abstraction: expose only essentials via abc. (3) Inheritance: class Child(Parent) reuses parent attributes/methods. (4) Polymorphism: same method name behaves differently per class (e.g. __str__, method overriding). Each pillar promotes modular, reusable, maintainable code.",Difficulty.medium)
+        add_long(S,"Data Structures","Compare lists, tuples, sets, and dicts. When would you use each?","List: mutable, ordered, allows duplicates — ordered collections needing modification. Tuple: immutable, ordered — fixed records, faster than lists. Set: mutable, unordered, no duplicates — membership tests, deduplication. Dict: mutable, key-value, ordered (3.7+) — mapping/lookup. Choice depends on mutability, order, and access pattern.",Difficulty.medium)
+        add_long(S,"Exceptions","Describe Python's exception hierarchy and how to create custom exceptions.","Exceptions inherit from BaseException; user exceptions from Exception. Create custom: class MyError(Exception): def __init__(self, msg): super().__init__(msg). Raise with raise MyError('msg'). Hierarchy allows specific catching. Use finally for cleanup, else for success path.",Difficulty.medium)
+        add_long(S,"Concurrency","Compare threading, multiprocessing, and asyncio. When is each appropriate?","Threading: shared memory, limited by GIL — best for I/O-bound tasks. Multiprocessing: separate processes, own GIL — best for CPU-bound tasks. asyncio: single-threaded event loop with async/await — best for high-concurrency I/O. Use asyncio for async servers, multiprocessing for computation, threading for simple I/O.",Difficulty.hard)
+        add_long(S,"Decorators","Explain decorators in depth, including decorators with arguments.","Basic: def dec(func): def wrapper(*a,**kw): ...; return func(*a,**kw); return wrapper. With args: add outer function returning the decorator. Use @functools.wraps(func) to preserve metadata. Decorators enable cross-cutting concerns: logging, timing, access control, retry logic.",Difficulty.hard)
+        add_long(S,"Memory","Describe Python's memory management: reference counting, gc module, and memory pools.","Reference counting frees objects when refcount=0. gc module (generational GC) handles cycles. CPython uses pymalloc memory pools for small objects (<512B) to reduce fragmentation. Developers can profile with tracemalloc and force GC with gc.collect().",Difficulty.hard)
+        add_long(S,"OOP","Explain metaclasses in Python. What problem do they solve?","A metaclass is the class of a class, controlling how classes are created. Default metaclass is type. Uses: enforcing standards (all methods need docstrings), auto-registration, ORMs. Defined with class Meta(type): def __new__(mcs,name,bases,ns): ... Applied with class MyClass(metaclass=Meta). Prefer class decorators or __init_subclass__ for simpler cases.",Difficulty.hard)
+        add_long(S,"Generators","Explain generators, generator expressions, and the send() method.","Generator functions use yield to produce values lazily. Generator expressions (x**2 for x in range(n)) are memory-efficient one-liners. send(value) resumes a paused generator, passing a value as the yield expression's result — enabling coroutines. Generators are foundational to asyncio.",Difficulty.hard)
+        add_long(S,"Testing","Describe TDD and how to implement it with unittest.","TDD: Red (failing test) → Green (minimum code to pass) → Refactor. In unittest: subclass TestCase, write test_* methods, use assertions (assertEqual, assertRaises). Run with python -m unittest discover. Mock dependencies with unittest.mock. TDD forces clear requirements, prevents regression, and improves design.",Difficulty.hard)
+        add_long(S,"File Handling","Explain context managers and how to implement a custom one.","with statement ensures proper resource cleanup, calling __enter__ and __exit__ (even on exceptions). Class-based: define __enter__ and __exit__(self,exc_type,exc_val,exc_tb). contextlib.contextmanager: generator with single yield — code before is enter, after is exit. Essential for preventing leaked file handles and locks.",Difficulty.medium)
 
+        # Image upload (10)
+        add_image(S,"OOP","Draw a UML class diagram showing inheritance between Animal, Dog, and Cat. Include attributes and methods.",Difficulty.medium)
+        add_image(S,"Data Structures","Handwrite a trace of Python list append and pop operations, showing memory state after each step.",Difficulty.easy)
+        add_image(S,"Algorithms","Handwrite Python binary search code and trace finding element 7 in [1,3,5,7,9,11].",Difficulty.medium)
+        add_image(S,"Recursion","Write code and draw the call stack for computing factorial(4) recursively.",Difficulty.medium)
+        add_image(S,"Data Structures","Handwrite a Python stack class using a list with push, pop, and is_empty methods.",Difficulty.easy)
+        add_image(S,"Sorting","Write Python bubble sort and trace through sorting [5,3,8,1,2]. Show each pass.",Difficulty.medium)
+        add_image(S,"OOP","Handwrite a BankAccount class with deposit, withdraw, and get_balance including error handling.",Difficulty.medium)
+        add_image(S,"Graphs","Draw a directed graph with 5 nodes and handwrite its Python adjacency list representation.",Difficulty.hard)
+        add_image(S,"Algorithms","Handwrite Python code to reverse a linked list in-place and trace the pointer changes.",Difficulty.hard)
+        add_image(S,"Concurrency","Draw a timeline showing how asyncio manages two concurrent I/O tasks using the event loop.",Difficulty.hard)
 
-# ---------------------------------------------------------------------------
-# Java
-# ---------------------------------------------------------------------------
+        db.commit()
+        print(f"  Done: {S}")
+    else:
+        print(f"  Skipping {S} (already seeded)")
 
-JAVA = [
-    mcq("Syntax", EASY,
-        "Which keyword makes one class inherit from another?",
-        ["implements", "extends", "inherits", "derives"], 1),
-    mcq("Syntax", EASY,
-        "What is the correct signature of a Java application's entry point?",
-        [
-            "public void main(String[] args)",
-            "static void main(String args)",
-            "public static void main(String[] args)",
-            "public static main(String[] args)",
-        ], 2),
-    mcq("Primitives", EASY,
-        "How many bits does a Java int occupy?",
-        ["8", "16", "32", "64"], 2),
-    mcq("Primitives", EASY,
-        "Which of these is NOT a primitive type in Java?",
-        ["boolean", "char", "double", "String"], 3),
-    mcq("Packages", EASY,
-        "Which package is imported into every Java source file automatically?",
-        ["java.util", "java.io", "java.lang", "java.base"], 2),
-    mcq("Modifiers", EASY,
-        "Which access modifier restricts a member to its own class only?",
-        ["private", "protected", "public", "default (package-private)"], 0),
-    mcq("Modifiers", MED,
-        "What does declaring a variable final mean?",
-        [
-            "Its value can never change, including the object it points at",
-            "It cannot be reassigned once initialised",
-            "It becomes a compile-time constant in all cases",
-            "It cannot be read outside its own class",
-        ], 1),
-    mcq("Strings", MED,
-        "For two String references, what does == compare?",
-        [
-            "The characters in each string",
-            "The references, that is whether both point at the same object",
-            "The hash codes of both strings",
-            "The lengths of both strings",
-        ], 1),
-    mcq("Collections", MED,
-        "Which collection interface forbids duplicate elements?",
-        ["List", "Set", "Queue", "Map"], 1),
-    mcq("Methods", MED,
-        "What is method overloading?",
-        [
-            "Several methods sharing a name but differing in parameter list, resolved at compile time",
-            "A subclass replacing a superclass method, resolved at run time",
-            "A method calling itself recursively",
-            "A method declared both static and abstract",
-        ], 0),
-    mcq("Platform", MED,
-        "What executes compiled Java bytecode?",
-        ["The Java compiler (javac)", "The Java Virtual Machine", "The operating system directly", "The class loader"], 1),
-    mcq("Interfaces", MED,
-        "An interface method that carries an implementation body must be declared as what?",
-        ["final", "abstract", "default", "synchronized"], 2),
-    mcq("Modifiers", MED,
-        "What does static on a field mean?",
-        [
-            "The field belongs to the class, with one copy shared by all instances",
-            "The field cannot be reassigned",
-            "The field is visible only inside its package",
-            "The field is initialised lazily on first access",
-        ], 0),
-    mcq("Strings", HARD,
-        "Given String a = \"hi\"; String b = \"hi\"; what does a == b evaluate to, and why?",
-        [
-            "false, because each literal creates a new object",
-            "true, because both literals refer to the same interned object in the string pool",
-            "false, because String does not define ==",
-            "It does not compile",
-        ], 1),
-    mcq("Exceptions", HARD,
-        "Which of these is an unchecked exception?",
-        ["IOException", "SQLException", "NullPointerException", "ClassNotFoundException"], 2),
-    mcq("Resources", HARD,
-        "What must a class implement to be usable in a try-with-resources statement?",
-        ["Serializable", "Cloneable", "AutoCloseable", "Comparable"], 2),
-    mcq("Generics", HARD,
-        "What does type erasure mean for Java generics?",
-        [
-            "Generic type arguments are checked at compile time and removed from the bytecode",
-            "Generic types are resolved only at run time via reflection",
-            "Generic classes cannot be subclassed",
-            "Every generic type is compiled into a separate class",
-        ], 0),
-    mcq("Collections", HARD,
-        "How do HashMap and TreeMap differ in iteration order?",
-        [
-            "Both iterate in insertion order",
-            "HashMap iterates in sorted key order, TreeMap in insertion order",
-            "HashMap gives no order guarantee, TreeMap iterates in sorted key order",
-            "Both iterate in sorted key order",
-        ], 2),
+    # =========================================================================
+    # JAVA
+    # =========================================================================
+    S = "Java"
+    if subject_count(S) == 0:
+        print(f"Seeding {S}...")
 
-    short("Platform", EASY,
-          "What is the Java Virtual Machine, and what does it give Java programs?",
-          "The JVM is the run-time engine that loads and executes compiled Java bytecode. javac "
-          "compiles source to platform-independent .class bytecode, and a JVM built for each "
-          "operating system executes it, which is what 'write once, run anywhere' means. The JVM also "
-          "provides memory management and garbage collection, bytecode verification for safety, and "
-          "just-in-time compilation of hot code paths to native instructions."),
-    short("Platform", EASY,
-          "Distinguish the JDK from the JRE.",
-          "The JRE, the Java Runtime Environment, is what is needed to run a Java program: the JVM "
-          "plus the standard class libraries. The JDK, the Java Development Kit, is a superset that "
-          "adds the development tools - the javac compiler, the jar packager, the javadoc generator "
-          "and the debugger - and contains a JRE within it. Running a program needs only a JRE; "
-          "compiling one needs the JDK."),
-    short("Abstraction", MED,
-          "How does an interface differ from an abstract class?",
-          "An interface declares a contract of method signatures; a class may implement any number of "
-          "them, which is how Java allows multiple inheritance of type. It cannot hold instance state, "
-          "only public static final constants, though since Java 8 it may carry default and static "
-          "method bodies. An abstract class can hold instance fields, constructors and both abstract "
-          "and concrete methods, but a class may extend only one. Use an interface for an unrelated "
-          "capability several classes can offer; use an abstract class to share state and partial "
-          "implementation across a family of related classes."),
-    short("Exceptions", MED,
-          "Explain the difference between checked and unchecked exceptions.",
-          "Checked exceptions extend Exception but not RuntimeException; the compiler forces every "
-          "caller either to catch them or to declare them with throws. They model recoverable, "
-          "expected conditions outside the program's control such as a missing file or a dropped "
-          "connection. Unchecked exceptions extend RuntimeException, or Error, and carry no compiler "
-          "obligation. They model programming defects such as dereferencing null or indexing past the "
-          "end of an array, which should be fixed rather than caught."),
-    short("Primitives", MED,
-          "What is autoboxing, and name one hazard it introduces.",
-          "Autoboxing is the compiler's automatic conversion between a primitive and its wrapper "
-          "class, so an int can be added to a List<Integer> and an Integer used in arithmetic without "
-          "an explicit cast. The hazards are that unboxing a null wrapper throws a "
-          "NullPointerException, that == between two wrappers compares references rather than values "
-          "outside the cached range of roughly -128 to 127, and that boxing inside a tight loop "
-          "allocates objects and costs performance."),
-    short("Collections", HARD,
-          "What is hashCode() for, and what contract must it keep with equals()?",
-          "hashCode() returns an int used by hash-based collections such as HashMap and HashSet to "
-          "choose a bucket, so that lookup need not compare against every element. The contract is "
-          "that two objects equal under equals() must return the same hashCode, and that hashCode "
-          "must stay consistent while the object's equality-relevant state is unchanged. Unequal "
-          "objects may share a hash code - that is a collision, resolved by comparing with equals "
-          "within the bucket. Overriding equals without overriding hashCode breaks the contract and "
-          "the object goes missing from any hash-based collection."),
-    short("Memory", HARD,
-          "Describe Java garbage collection at a high level.",
-          "The JVM reclaims heap objects that are no longer reachable from any GC root - live thread "
-          "stacks, static fields, JNI references. Reachability, not reference counting, is the test, "
-          "so cycles of otherwise unreachable objects are collected. Most collectors are generational: "
-          "new objects are allocated in a small young generation collected often and cheaply, because "
-          "most objects die young, and survivors are promoted to an old generation collected less "
-          "frequently. Collection is automatic and non-deterministic - System.gc() is only a hint - "
-          "so memory leaks in Java take the form of unwanted references that keep objects reachable."),
+        # MCQ (20)
+        add_mcq(S,"Basics","Correct syntax for Java main method?",["public static main void","public void static main","public static void main(String[] args)","void static public main(String args)"],2,Difficulty.easy)
+        add_mcq(S,"Basics","Size of an int in Java?",["2 bytes","4 bytes","8 bytes","Platform-dependent"],1,Difficulty.easy)
+        add_mcq(S,"OOP","Keyword used to inherit a class in Java?",["implements","inherits","extends","super"],2,Difficulty.easy)
+        add_mcq(S,"OOP","What is a Java interface?",["Class with private methods","Fully implemented class","Contract of abstract (and default/static) methods","A type of loop"],2,Difficulty.easy)
+        add_mcq(S,"Basics","Which collection does NOT allow duplicates?",["ArrayList","LinkedList","HashSet","Vector"],2,Difficulty.easy)
+        add_mcq(S,"Exceptions","Keyword to explicitly throw an exception?",["throw","throws","raise","error"],0,Difficulty.medium)
+        add_mcq(S,"OOP","What does final on a class mean?",["Only one method","Cannot be instantiated","Cannot be subclassed","Is abstract"],2,Difficulty.medium)
+        add_mcq(S,"Memory","JVM garbage collector manages?",["Stack memory","CPU scheduling","Heap memory","Thread pools"],2,Difficulty.medium)
+        add_mcq(S,"Generics","What is type erasure?",["Removing types at runtime","Casting to Object at compile time","Removing generic info at compile, casting at runtime","Erasing unused variables"],2,Difficulty.medium)
+        add_mcq(S,"Concurrency","Which keyword ensures thread visibility of a variable?",["synchronized","atomic","volatile","transient"],2,Difficulty.medium)
+        add_mcq(S,"Streams","How to collect a Java 8 Stream into a List?",["stream.toList()","Collectors.asList()","stream.collect(Collectors.toList())","stream.gather()"],2,Difficulty.medium)
+        add_mcq(S,"OOP","Design pattern ensuring only one instance exists?",["Factory","Observer","Singleton","Decorator"],2,Difficulty.medium)
+        add_mcq(S,"Basics","What is autoboxing in Java?",["Converting int to String","Auto-conversion between primitives and wrapper classes","Boxing multiple values","Array allocation"],1,Difficulty.medium)
+        add_mcq(S,"Concurrency","What does synchronized on a method do?",["Makes it faster","Prevents multiple threads executing it simultaneously","Runs it in new thread","Makes it static"],1,Difficulty.hard)
+        add_mcq(S,"JVM","Difference between JDK, JRE, JVM?",["All the same","JVM runs; JRE=JVM+libs; JDK=JRE+dev tools","JDK runs; JVM compiles","JRE compiles"],1,Difficulty.hard)
+        add_mcq(S,"Reflection","Java Reflection allows?",["Faster execution","Inspecting/modifying classes at runtime","Compiling at runtime","Securing members"],1,Difficulty.hard)
+        add_mcq(S,"Streams","Difference between map and flatMap?",["No difference","map applies function; flatMap flattens nested streams","flatMap applies; map flattens","map for arrays only"],1,Difficulty.hard)
+        add_mcq(S,"Memory","Stack vs heap in Java?",["Stack stores objects; heap stores primitives","Stack stores method frames/primitives; heap stores objects","Stack is slower","No difference"],1,Difficulty.hard)
+        add_mcq(S,"Patterns","Pattern separating object creation from use?",["Observer","Strategy","Factory Method","Command"],2,Difficulty.hard)
+        add_mcq(S,"OOP","What does the abstract keyword on a method mean?",["Method has no parameters","Method must be overridden by subclasses; has no body","Method is private","Method is final"],1,Difficulty.medium)
 
-    essay("OOP", MED,
-          "Explain the four pillars of object-oriented programming and how Java expresses each.",
-          "Encapsulation bundles state with the methods that act on it and hides the internals: "
-          "fields are declared private and reached through public accessors, so an invariant can be "
-          "enforced in one place and the representation changed without breaking callers. "
-          "Inheritance lets a class extend another and reuse its members, expressing an is-a "
-          "relationship; Java allows single class inheritance with extends, and multiple inheritance "
-          "of type through implements. Polymorphism lets one reference type stand for many concrete "
-          "types: a variable declared as the supertype can hold any subtype, and a call on it "
-          "dispatches to the subtype's override at run time. Abstraction exposes only what a caller "
-          "needs, through interfaces and abstract classes that state what an object does while "
-          "leaving how to the implementation. Together these let a program depend on stable contracts "
-          "rather than concrete classes, which is what makes it extensible."),
-    essay("Collections", MED,
-          "Describe the Java Collections Framework. Cover List, Set and Map, name a common "
-          "implementation of each, and say when you would choose each.",
-          "The framework is a set of interfaces describing collection behaviour plus implementations "
-          "with different performance characteristics. List is an ordered sequence allowing "
-          "duplicates and indexed access; ArrayList is backed by an array, giving constant-time "
-          "get and amortised constant-time append, while LinkedList gives cheap insertion and removal "
-          "at the ends but linear indexing. Set forbids duplicates; HashSet gives constant-time "
-          "membership tests with no order guarantee, LinkedHashSet preserves insertion order, and "
-          "TreeSet keeps elements sorted at logarithmic cost. Map stores key-value pairs with unique "
-          "keys; HashMap is the general-purpose choice, TreeMap keeps keys sorted, and "
-          "ConcurrentHashMap is safe under concurrent access. Choose List when order and duplicates "
-          "matter, Set when only membership matters, and Map when values are looked up by key. "
-          "HashSet and HashMap depend on correct equals and hashCode implementations; TreeSet and "
-          "TreeMap depend on Comparable or a supplied Comparator."),
-    essay("Polymorphism", HARD,
-          "Explain method overriding and dynamic dispatch. Contrast them with overloading and say "
-          "when each is resolved.",
-          "Overriding is a subclass supplying its own implementation of a method inherited from a "
-          "superclass, with the same name, parameter list and a compatible return type. Dynamic "
-          "dispatch is the mechanism that makes it work: when a method is called on a reference, the "
-          "JVM looks at the actual object's class at run time and invokes that class's version, "
-          "walking up the hierarchy until it finds one. So an Animal reference holding a Dog runs "
-          "Dog's speak(), even though the compiler only knew about Animal. This is what lets a method "
-          "accept a supertype and behave correctly for any subtype passed to it. Overloading is "
-          "different in every respect: several methods share a name but differ in parameter list, and "
-          "the compiler picks one from the static types of the arguments, so the choice is fixed at "
-          "compile time and cannot vary with the run-time object. The practical consequence is that "
-          "overriding is the extension point of a design while overloading is only convenience. "
-          "Fields are also resolved statically, so shadowing a field in a subclass does not behave "
-          "like overriding and is best avoided. Marking a method final or private removes it from "
-          "dynamic dispatch."),
-    essay("Memory", HARD,
-          "Explain the Java memory model as a programmer sees it: what lives on the stack, what "
-          "lives on the heap, and what that implies for passing arguments.",
-          "Each thread has its own stack, made of one frame per active method call. A frame holds "
-          "that call's local variables, its parameters and its return address, and is discarded when "
-          "the method returns, so stack memory is reclaimed automatically in strict order. Primitives "
-          "declared as locals live directly in the frame. The heap is shared by all threads and holds "
-          "every object and array, including the objects that instance fields point at; a local "
-          "variable of a reference type holds only a reference into the heap, not the object itself. "
-          "Class metadata and static fields live in the metaspace, alongside the interned string "
-          "pool. The consequence for argument passing is that Java is always pass-by-value, but for "
-          "reference types the value copied is the reference: a method cannot make the caller's "
-          "variable point at a different object, yet it can mutate the object both now refer to. That "
-          "is why passing a StringBuilder and appending to it is visible to the caller, while "
-          "reassigning the parameter is not. Deep recursion exhausts the stack and throws "
-          "StackOverflowError; retaining too many reachable objects exhausts the heap and throws "
-          "OutOfMemoryError."),
-    essay("Concurrency", HARD,
-          "Explain multithreading in Java. Cover how a thread is created, what a race condition is, "
-          "and how synchronized addresses it.",
-          "A thread is an independent path of execution within one process, sharing the heap with "
-          "every other thread in that process. Java creates one either by subclassing Thread and "
-          "overriding run(), or, preferably, by passing a Runnable to a Thread or submitting it to an "
-          "ExecutorService, which decouples the task from the thread that runs it and allows pooling. "
-          "Calling start() schedules the thread; calling run() directly merely executes it on the "
-          "current thread. A race condition arises when two threads access shared mutable state and "
-          "at least one writes, and the result depends on scheduling. The classic case is count++, "
-          "which is three operations - read, add, write - so two threads can both read the same value "
-          "and one increment is lost. The synchronized keyword fixes this by making a method or block "
-          "acquire an intrinsic lock, so only one thread at a time may execute it for a given object, "
-          "and by establishing a happens-before relationship that makes one thread's writes visible "
-          "to the next thread to acquire the lock. Visibility alone can be handled by volatile, which "
-          "prevents caching a field in a register but gives no atomicity. Over-synchronising costs "
-          "throughput and risks deadlock when two threads acquire the same locks in opposite orders, "
-          "so the modern preference is immutable objects, the atomic classes and the "
-          "java.util.concurrent collections over hand-written locking."),
-]
+        # Multi-select (10)
+        add_multi(S,"OOP","Valid Java access modifiers? (select all)",["public","private","protected","internal","package-private (default)"],[0,1,2,4],Difficulty.easy)
+        add_multi(S,"OOP","Java interface features after Java 8? (select all)",["Abstract methods","Default methods","Static methods","Private methods (Java 9+)","Constructors"],[0,1,2,3],Difficulty.medium)
+        add_multi(S,"Collections","Which implement List interface? (select all)",["ArrayList","HashSet","LinkedList","TreeMap","Vector"],[0,2,4],Difficulty.medium)
+        add_multi(S,"Exceptions","Which are checked exceptions? (select all)",["IOException","NullPointerException","SQLException","ArrayIndexOutOfBoundsException","ClassNotFoundException"],[0,2,4],Difficulty.medium)
+        add_multi(S,"OOP","Which OOP principles does Java support? (select all)",["Encapsulation","Multiple class inheritance","Polymorphism","Abstraction","Multiple interface implementation"],[0,2,3,4],Difficulty.medium)
+        add_multi(S,"Java 8","Features introduced in Java 8? (select all)",["Lambda expressions","Streams API","Optional class","Generics","Var keyword"],[0,1,2],Difficulty.hard)
+        add_multi(S,"Concurrency","Thread-safe collection classes? (select all)",["ArrayList","Vector","ConcurrentHashMap","HashTable","LinkedList"],[1,2,3],Difficulty.hard)
+        add_multi(S,"Memory","JVM memory areas? (select all)",["Heap","Stack","Method Area (Metaspace)","CPU cache","Program Counter Register"],[0,1,2,4],Difficulty.hard)
+        add_multi(S,"Patterns","Creational design patterns? (select all)",["Singleton","Observer","Factory Method","Abstract Factory","Strategy"],[0,2,3],Difficulty.medium)
+        add_multi(S,"Generics","True statements about Java generics? (select all)",["Enforce type safety at compile time","Type info available at runtime","Generic types cannot be primitives","Wildcards use ? syntax"],[0,2,3],Difficulty.hard)
 
+        # Short answer (15)
+        add_short(S,"OOP","Difference between abstract class and interface in Java?","Abstract class: can have state, constructors, implemented methods; one per class. Interface: no state, no constructor; a class can implement many. Use abstract class for shared implementation; interface for contracts.",Difficulty.easy)
+        add_short(S,"Basics","Difference between == and .equals() in Java?","== compares references for objects, values for primitives. .equals() compares content. For Strings, == may fail for non-interned objects; .equals() correctly compares characters.",Difficulty.easy)
+        add_short(S,"OOP","Method overloading vs method overriding?","Overloading: same name, different parameters (compile-time polymorphism). Overriding: subclass reimplements parent's method with same signature (runtime polymorphism). @Override annotation recommended.",Difficulty.easy)
+        add_short(S,"Memory","Difference between stack and heap memory?","Stack: method frames, local primitives, references; LIFO; per-thread; auto-managed; fast. Heap: all objects; shared; GC-managed; larger but slower.",Difficulty.medium)
+        add_short(S,"Exceptions","Difference between checked and unchecked exceptions?","Checked (e.g. IOException): compiler enforces handling/declaration with throws. Unchecked (RuntimeException subclasses, e.g. NullPointerException): not checked at compile time.",Difficulty.medium)
+        add_short(S,"Collections","Difference between ArrayList and LinkedList?","ArrayList: dynamic array, O(1) access, O(n) middle insert/delete. LinkedList: doubly linked nodes, O(n) access, O(1) head/tail insert/delete. Choose ArrayList for frequent reads, LinkedList for frequent insertions.",Difficulty.medium)
+        add_short(S,"Concurrency","What is a deadlock and how can it be avoided?","Deadlock: two threads each hold a lock the other needs, causing infinite wait. Avoidance: consistent lock ordering, tryLock with timeout, or avoid nested locks.",Difficulty.medium)
+        add_short(S,"Java 8","What are lambda expressions?","Anonymous functions: (params) -> expression. They implement functional interfaces (one abstract method). Used with Streams, Comparators, callbacks. JVM generates implementation at runtime via invokedynamic.",Difficulty.medium)
+        add_short(S,"Generics","Purpose of wildcards in Java generics?","? extends T (upper bounded): read-only covariance — accepts T and subtypes. ? super T (lower bounded): write covariance — accepts T and supertypes. Unbounded ?: any type.",Difficulty.hard)
+        add_short(S,"Reflection","What is Java Reflection and when to use it?","Reflection allows runtime inspection/modification of classes, fields, methods via java.lang.reflect. Used in frameworks (Spring DI, JUnit). Avoid in performance-critical code — slower, bypasses compiler checks.",Difficulty.hard)
+        add_short(S,"JVM","Explain the JIT compiler's role.","JIT converts bytecode to native machine code at runtime, optimising hot code paths (inlining, dead code elimination). Allows Java to approach native performance for long-running applications.",Difficulty.hard)
+        add_short(S,"Streams","Intermediate vs terminal operations in Streams?","Intermediate (map, filter, sorted): lazy, return a new Stream, not executed until terminal. Terminal (collect, forEach, count): trigger pipeline execution, produce result or side effect.",Difficulty.medium)
+        add_short(S,"OOP","What is the Liskov Substitution Principle?","Subclass objects must be substitutable for superclass objects without altering program correctness. Subclasses extend, never weaken, parent behaviour. Violation example: Square overriding Rectangle's setWidth/setHeight.",Difficulty.hard)
+        add_short(S,"Concurrency","Difference between Callable and Runnable?","Runnable: void run(), no return, no checked exceptions. Callable<V>: V call() throws Exception — returns value, can throw checked exceptions. Used with ExecutorService.submit() returning Future.",Difficulty.medium)
+        add_short(S,"Patterns","Explain the Observer design pattern.","One subject, many observers. When subject changes state, all registered observers are notified via update(). Decouples subject from its dependents. Used in GUIs, event systems, MVC.",Difficulty.medium)
 
-# ---------------------------------------------------------------------------
-# Computer Networks
-# ---------------------------------------------------------------------------
+        # Long answer (10)
+        add_long(S,"OOP","Describe Java's OOP features with examples.","Encapsulation: private fields + getters/setters. Inheritance: class Dog extends Animal — reuses Animal methods. Polymorphism: Animal a = new Dog(); a.speak() calls Dog's version at runtime. Abstraction: abstract class Shape { abstract double area(); } forces implementation. Together they produce modular, maintainable software.",Difficulty.medium)
+        add_long(S,"Collections","Compare HashMap, TreeMap, LinkedHashMap.","HashMap: O(1) get/put, unordered, one null key — general caching. TreeMap: O(log n), sorted by key, no null keys — sorted navigation. LinkedHashMap: O(1), insertion-ordered — LRU caches. Backed by different structures (hash table, Red-Black tree, hash+linked list).",Difficulty.medium)
+        add_long(S,"Concurrency","Explain synchronized, volatile, and java.util.concurrent.","synchronized: mutual exclusion at method/block level. volatile: visibility guarantee — no stale cached values. j.u.c: higher-level tools — ExecutorService (thread pools), ConcurrentHashMap, CountDownLatch, ReentrantLock, Atomic classes. Prefer j.u.c abstractions over raw synchronized for clarity and correctness.",Difficulty.hard)
+        add_long(S,"Java 8","Explain Java Streams: filter, map, reduce, collect with examples.","Pipeline: source → intermediate ops (lazy) → terminal op. filter(Predicate): keep matching. map(Function): transform. reduce(identity, BinaryOp): fold to single value. collect(Collector): materialise (toList, groupingBy). Streams are lazy, single-use, and can be parallelised with .parallel(). Example: list.stream().filter(s->s.length()>3).map(String::toUpperCase).collect(Collectors.toList()).",Difficulty.hard)
+        add_long(S,"Memory","Describe JVM GC: generational GC and G1.","Heap: Young Gen (Eden+Survivors) + Old Gen. Minor GC clears Young (fast). Objects surviving promoter to Old. Major/Full GC clears Old (slow). G1 divides heap into equal regions, collects highest-garbage regions first for predictable pauses. ZGC/Shenandoah offer near-zero pauses for large heaps. Tune with -Xmx/-Xms and GC logs.",Difficulty.hard)
+        add_long(S,"Patterns","Explain SOLID principles with Java examples.","S: Single Responsibility — one reason to change. O: Open/Closed — extend via subclass, don't modify. L: Liskov — subclasses replaceable for parents. I: Interface Segregation — small focused interfaces. D: Dependency Inversion — depend on abstractions, inject via constructor. SOLID produces flexible, testable code.",Difficulty.hard)
+        add_long(S,"Generics","Explain generics, bounded wildcards, and type erasure.","Generics provide compile-time type safety. PECS: Producer Extends (read), Consumer Super (write). Type erasure: generic types replaced with Object at compile time, casts inserted — no runtime type info. Cannot do new T() or instanceof List<String>. Wildcards enable flexible APIs without sacrificing type safety.",Difficulty.hard)
+        add_long(S,"Exceptions","Describe Java exception handling: finally, try-with-resources, custom exceptions.","try-catch-finally: finally always runs (cleanup). try-with-resources: AutoCloseable resources auto-closed — cleaner. Custom exceptions: extend Exception (checked) or RuntimeException (unchecked), add context fields. Best practices: catch specific, never swallow silently, log with context, use domain exceptions.",Difficulty.medium)
+        add_long(S,"Concurrency","Explain CompletableFuture and ForkJoinPool.","CompletableFuture supports chaining (thenApply, thenCompose, thenCombine) and error handling (exceptionally). Runs on ForkJoinPool.commonPool(). ForkJoinPool uses work-stealing — idle threads steal from busy queues, maximising CPU for recursive tasks. CompletableFuture chains enable non-blocking async pipelines.",Difficulty.hard)
+        add_long(S,"OOP","Explain Java inner classes: static nested, inner, anonymous, local.","Static nested: no outer reference, helper classes (Builder). Inner: holds outer reference, event listeners. Anonymous: one-time interface implementation (pre-lambda). Local: inside method, captures effectively-final locals. Lambdas replaced most anonymous/local uses in Java 8+.",Difficulty.hard)
 
-NETWORKS = [
-    mcq("OSI model", EASY,
-        "How many layers does the OSI reference model define?",
-        ["4", "5", "7", "9"], 2),
-    mcq("Transport", EASY,
-        "Which transport-layer protocol is connection-oriented and reliable?",
-        ["UDP", "TCP", "ICMP", "ARP"], 1),
-    mcq("Application", EASY,
-        "Which port does unencrypted HTTP use by default?",
-        ["21", "25", "80", "443"], 2),
-    mcq("Application", EASY,
-        "Which port does HTTPS use by default?",
-        ["80", "143", "443", "8080"], 2),
-    mcq("DNS", EASY,
-        "What does the Domain Name System do?",
-        [
-            "Assigns IP addresses to hosts joining a network",
-            "Translates human-readable domain names into IP addresses",
-            "Encrypts traffic between a browser and a server",
-            "Routes packets between autonomous systems",
-        ], 1),
-    mcq("Addressing", EASY,
-        "How many bits are in an IPv4 address?",
-        ["16", "32", "64", "128"], 1),
-    mcq("Devices", MED,
-        "At which OSI layer does a router primarily operate?",
-        ["Layer 1, physical", "Layer 2, data link", "Layer 3, network", "Layer 4, transport"], 2),
-    mcq("Devices", MED,
-        "At which OSI layer does an Ethernet switch primarily operate?",
-        ["Layer 1, physical", "Layer 2, data link", "Layer 3, network", "Layer 7, application"], 1),
-    mcq("Configuration", MED,
-        "What does DHCP do?",
-        [
-            "Resolves domain names to addresses",
-            "Assigns IP configuration to hosts automatically when they join a network",
-            "Encrypts frames on a wireless link",
-            "Selects the shortest path between routers",
-        ], 1),
-    mcq("Addressing", MED,
-        "How many bits are in an IPv6 address?",
-        ["32", "64", "128", "256"], 2),
-    mcq("Transport", MED,
-        "What is the correct order of the TCP three-way handshake?",
-        ["ACK, SYN, SYN-ACK", "SYN, ACK, SYN-ACK", "SYN, SYN-ACK, ACK", "SYN-ACK, SYN, ACK"], 2),
-    mcq("Addressing", MED,
-        "Which protocol maps a known IPv4 address to a MAC address on a local network?",
-        ["DNS", "ARP", "ICMP", "RARP"], 1),
-    mcq("Subnetting", MED,
-        "How many usable host addresses does a /24 IPv4 subnet provide?",
-        ["128", "254", "255", "256"], 1),
-    mcq("Transport", HARD,
-        "In TCP congestion control, what does slow start do?",
-        [
-            "Grows the congestion window exponentially until a threshold is reached",
-            "Grows the congestion window by one segment per round trip from the outset",
-            "Holds the window fixed until the first loss",
-            "Halves the window on every acknowledgement",
-        ], 0),
-    mcq("Transport", HARD,
-        "Which statement about UDP is true?",
-        [
-            "It retransmits lost datagrams automatically",
-            "It guarantees datagrams arrive in the order they were sent",
-            "It has no handshake and no ordering or delivery guarantee, with lower overhead than TCP",
-            "It establishes a connection but does not check for errors",
-        ], 2),
-    mcq("NAT", HARD,
-        "What does Network Address Translation do?",
-        [
-            "Encrypts packets leaving a private network",
-            "Rewrites source addresses and ports so hosts on a private network share one public address",
-            "Assigns domain names to private hosts",
-            "Compresses packet headers to save bandwidth",
-        ], 1),
-    mcq("IP", HARD,
-        "What is the purpose of the TTL field in an IPv4 header?",
-        [
-            "It sets how long a DNS record may be cached",
-            "It is decremented at each hop and drops the packet at zero, so packets cannot loop forever",
-            "It measures the round-trip time of the packet",
-            "It marks the packet's priority for queueing",
-        ], 1),
-    mcq("Diagnostics", HARD,
-        "Which protocol carries the replies that traceroute relies on to map a path?",
-        ["ARP", "ICMP", "SNMP", "BGP"], 1),
+        # Image upload (10)
+        add_image(S,"OOP","Draw UML class diagram for a banking system: Account, SavingsAccount, CurrentAccount.",Difficulty.medium)
+        add_image(S,"Collections","Trace internal structure of HashMap after inserting 'apple', 'banana', 'cherry'. Show buckets and chains.",Difficulty.hard)
+        add_image(S,"Algorithms","Handwrite merge sort in Java and trace sorting [8,3,5,1,4,2]. Show divide and merge steps.",Difficulty.hard)
+        add_image(S,"Concurrency","Draw thread lifecycle: NEW, RUNNABLE, BLOCKED, WAITING, TIMED_WAITING, TERMINATED.",Difficulty.medium)
+        add_image(S,"Patterns","Handwrite thread-safe Singleton (double-checked locking) and annotate each section.",Difficulty.medium)
+        add_image(S,"Memory","Draw JVM memory: Heap (Eden, Survivor, Old Gen), Stack, Method Area, PC Register.",Difficulty.hard)
+        add_image(S,"OOP","Handwrite Observer pattern: WeatherStation subject + two concrete observers.",Difficulty.hard)
+        add_image(S,"Streams","Write a Java Stream pipeline filtering even numbers, squaring them, collecting to List. Annotate each step.",Difficulty.medium)
+        add_image(S,"Generics","Handwrite a generic Pair<A,B> class in Java and show usage with type inference.",Difficulty.medium)
+        add_image(S,"Recursion","Handwrite Tower of Hanoi (3 disks) and draw the full call stack.",Difficulty.hard)
 
-    short("Addressing", EASY,
-          "Distinguish an IP address from a MAC address.",
-          "A MAC address is a 48-bit hardware identifier burned into a network interface; it "
-          "identifies a device on a single local link and is used by layer 2 to deliver a frame to "
-          "the next hop. An IP address is a logical layer 3 address assigned by configuration or "
-          "DHCP; it identifies a host within a network and is what routing decisions are made on. An "
-          "IP address changes when a device moves to a different network, while its MAC address "
-          "normally does not, and ARP is what maps one to the other on a local segment."),
-    short("Fundamentals", EASY,
-          "What is a network protocol?",
-          "A protocol is an agreed set of rules governing how two parties exchange data: the format "
-          "and meaning of each message, the order messages may be sent in, and what each side must do "
-          "on receiving one, including how errors are signalled. Because both ends implement the same "
-          "specification, equipment from different vendors interoperates. HTTP, TCP and IP are "
-          "examples, each operating at a different layer."),
-    short("Transport", MED,
-          "Compare TCP and UDP, and give one application suited to each.",
-          "TCP is connection-oriented: it establishes a connection with a three-way handshake, numbers "
-          "bytes so the receiver can reorder them, acknowledges data and retransmits what is lost, and "
-          "applies flow and congestion control. That reliability costs header size, round trips and "
-          "delay. UDP is connectionless and does none of this, sending datagrams that may be lost, "
-          "duplicated or reordered, with only a small header and no setup. File transfer, email and "
-          "web pages use TCP because every byte must arrive. Live voice or video, DNS queries and "
-          "online games use UDP because a late packet is worse than a lost one."),
-    short("Performance", MED,
-          "Distinguish latency from bandwidth, and explain why a high-bandwidth link can still feel slow.",
-          "Latency is the delay before data arrives, measured in milliseconds, and is the sum of "
-          "propagation, transmission, queueing and processing delay. Bandwidth is the rate at which "
-          "data can be moved once it is flowing, measured in bits per second. A satellite link may "
-          "offer high bandwidth yet feel slow because its propagation latency is several hundred "
-          "milliseconds, so every request-response round trip is punished. Protocols needing many "
-          "sequential round trips, such as a TCP handshake followed by a TLS handshake, are dominated "
-          "by latency rather than bandwidth."),
-    short("Security", MED,
-          "What does a firewall do?",
-          "A firewall inspects traffic crossing a boundary and permits or blocks it against a policy. "
-          "A stateless packet filter judges each packet on header fields such as source and "
-          "destination address, port and protocol. A stateful firewall tracks connections, so replies "
-          "to a connection the inside started are allowed while unsolicited inbound traffic is not. "
-          "An application-layer firewall inspects payloads and can enforce rules about specific "
-          "protocols. The usual default is to deny everything and permit only what is explicitly "
-          "needed."),
-    short("Devices", HARD,
-          "Distinguish a hub, a switch and a router.",
-          "A hub is a layer 1 device that repeats an incoming signal out of every other port; all "
-          "ports share one collision domain, so it wastes bandwidth and is obsolete. A switch is a "
-          "layer 2 device that learns which MAC address sits behind each port and forwards a frame "
-          "only to the port that needs it, giving each port its own collision domain while all ports "
-          "remain in one broadcast domain. A router is a layer 3 device that joins separate networks, "
-          "making forwarding decisions on IP addresses using a routing table, decrementing TTL and "
-          "rewriting layer 2 headers at each hop; it separates broadcast domains and is the boundary "
-          "between one network and another."),
-    short("End to end", HARD,
-          "Outline what happens on the network when a user types a URL and presses enter.",
-          "The browser checks its own and the operating system's DNS caches, then queries a resolver, "
-          "which walks the root, top-level domain and authoritative servers until it returns the "
-          "site's IP address. The host determines whether that address is local or remote using its "
-          "subnet mask, and uses ARP to find the MAC address of either the destination or the default "
-          "gateway. TCP then completes a three-way handshake to port 443, and TLS negotiates keys and "
-          "validates the server's certificate. The browser sends an HTTP request over that encrypted "
-          "connection, the server responds, and the browser parses the response and issues further "
-          "requests for the resources it references."),
+        db.commit()
+        print(f"  Done: {S}")
+    else:
+        print(f"  Skipping {S} (already seeded)")
 
-    essay("OSI model", MED,
-          "Describe the seven layers of the OSI model, saying what each is responsible for and giving "
-          "an example at each layer.",
-          "Layer 1, physical, moves raw bits over a medium and defines voltages, connectors and "
-          "timing; cables, radio and repeaters live here. Layer 2, data link, groups bits into frames "
-          "and delivers them across a single link using hardware addresses, detecting errors and "
-          "controlling access to a shared medium; Ethernet, Wi-Fi and switches are examples. Layer 3, "
-          "network, delivers packets between different networks using logical addressing and routing; "
-          "IP, ICMP and routers belong here, and this is where fragmentation and TTL apply. Layer 4, "
-          "transport, provides end-to-end delivery between processes identified by port numbers, and "
-          "optionally reliability, ordering and flow control; TCP and UDP are the examples. Layer 5, "
-          "session, establishes, maintains and re-synchronises dialogues between applications. Layer "
-          "6, presentation, handles the representation of data - character encoding, compression and "
-          "encryption - so the two ends interpret bytes identically. Layer 7, application, is the "
-          "interface programs actually use; HTTP, SMTP, FTP and DNS sit here. Each layer serves the "
-          "one above and uses the one below, and adds its own header as data descends the stack, "
-          "which is stripped in reverse on the way up. The model is a teaching and troubleshooting "
-          "framework: real stacks follow the more compact TCP/IP model, which merges layers 5 to 7."),
-    essay("Transport", MED,
-          "Explain how a TCP connection is established and how it is closed, naming the flags and "
-          "states involved.",
-          "Establishment is the three-way handshake. The client sends a segment with the SYN flag set "
-          "and an initial sequence number, and enters SYN_SENT. The server, listening, replies with "
-          "SYN and ACK set, acknowledging the client's sequence number and supplying its own, and "
-          "enters SYN_RECEIVED. The client acknowledges the server's sequence number with an ACK and "
-          "enters ESTABLISHED; the server does the same on receiving it. Three messages are needed "
-          "because both directions are independent and each side must have its sequence number "
-          "acknowledged; random initial sequence numbers also make blind injection harder. Teardown "
-          "is a four-way exchange because each direction closes separately. The side finishing sends "
-          "FIN and enters FIN_WAIT_1; the peer acknowledges it, at which point that direction is "
-          "half-closed and the peer may still send. When the peer has finished it sends its own FIN, "
-          "which the first side acknowledges before entering TIME_WAIT. TIME_WAIT lasts twice the "
-          "maximum segment lifetime so a delayed duplicate cannot be mistaken for data on a new "
-          "connection reusing the same port pair, and so a lost final ACK can be retransmitted. An "
-          "RST aborts a connection immediately without this orderly exchange, discarding any data in "
-          "flight."),
-    essay("DNS", HARD,
-          "Explain DNS resolution end to end, covering the recursive resolver, the root, TLD and "
-          "authoritative servers, and the role of caching.",
-          "An application asks its configured recursive resolver for a name, and expects a final "
-          "answer rather than a referral. The resolver first checks its cache. On a miss it queries a "
-          "root server, which is authoritative for nothing but the root zone and replies with a "
-          "referral to the servers for the relevant top-level domain, say .org. The resolver queries "
-          "a .org server, which refers it to the authoritative name servers for the specific domain. "
-          "The resolver queries one of those, which holds the actual zone file and returns the A or "
-          "AAAA record. The resolver caches the answer and returns it to the client. The queries the "
-          "resolver makes are iterative - each server answers with what it knows or a referral - "
-          "while the query the client made is recursive. Caching is what makes the system viable: "
-          "every record carries a TTL saying how long it may be held, so the root and TLD servers are "
-          "consulted rarely, and answers are cached in the resolver, the operating system stub and "
-          "often the browser. The cost is that a record changed at the authoritative server remains "
-          "stale elsewhere until its TTL expires, which is why administrators lower the TTL before a "
-          "planned migration. DNS runs over UDP port 53 for small answers, falling back to TCP when a "
-          "response is too large or a zone transfer is requested, and DNSSEC adds signatures so a "
-          "resolver can verify an answer was not forged."),
-    essay("Transport", HARD,
-          "Explain the difference between TCP flow control and TCP congestion control, and describe "
-          "the mechanism each uses.",
-          "The two solve different problems and are often confused because both throttle the sender. "
-          "Flow control protects the receiver from being overwhelmed. Every acknowledgement carries a "
-          "window field stating how much buffer space the receiver has free, and the sender may not "
-          "have more unacknowledged data than that in flight. If the application is slow to read, the "
-          "window shrinks and can reach zero, stopping the sender until a window update arrives; the "
-          "sender sends periodic window probes so a lost update cannot deadlock the connection. "
-          "Congestion control protects the network between the two hosts, which sends no such "
-          "signals, so the sender must infer capacity. It maintains a congestion window and sends the "
-          "smaller of that and the receiver's window. Slow start begins with a small window and "
-          "doubles it each round trip until a threshold is reached or loss occurs, probing capacity "
-          "quickly. Congestion avoidance then grows the window by roughly one segment per round trip, "
-          "additive increase. On three duplicate acknowledgements, fast retransmit resends the "
-          "missing segment and fast recovery halves the window, multiplicative decrease. On a "
-          "retransmission timeout, treated as severe congestion, the window collapses to one segment "
-          "and slow start begins again. The sawtooth this produces is what shares a bottleneck link "
-          "roughly fairly between competing flows."),
-    essay("Security", HARD,
-          "Explain how HTTPS establishes a secure channel. Cover the TLS handshake, certificates and "
-          "what the resulting connection does and does not protect.",
-          "HTTPS is HTTP carried inside TLS. After TCP connects, the client sends a ClientHello "
-          "listing the TLS versions and cipher suites it supports, a random value, and the server "
-          "name it wants. The server replies with its chosen parameters, its own random value and its "
-          "certificate chain. The certificate binds the server's public key to its domain name and is "
-          "signed by a certificate authority; the client checks that the signature chain leads to a "
-          "CA it trusts, that the name matches the site requested, and that the certificate is "
-          "neither expired nor revoked. The two sides then perform an ephemeral Diffie-Hellman "
-          "exchange, deriving a shared secret that neither the certificate nor recorded traffic "
-          "alone reveals - this is forward secrecy, so a later compromise of the server's private key "
-          "does not decrypt past sessions. From that secret both derive symmetric keys, and the rest "
-          "of the session uses fast symmetric encryption with an authenticated mode that also detects "
-          "tampering. TLS 1.3 completes this in one round trip and removes the older, weaker options. "
-          "What the result protects is confidentiality, integrity and server authentication for data "
-          "in transit. What it does not protect is the data once it reaches either end, the identity "
-          "of the site the user chose to visit if that was already wrong, or the metadata an observer "
-          "still sees - the destination IP address, the timing and the size of traffic, and "
-          "historically the server name in the handshake."),
-]
+    # =========================================================================
+    # COMPUTER NETWORKS
+    # =========================================================================
+    S = "Computer Networks"
+    if subject_count(S) == 0:
+        print(f"Seeding {S}...")
 
+        # MCQ (20)
+        add_mcq(S,"OSI Model","How many layers does the OSI model have?",["5","6","7","8"],2,Difficulty.easy)
+        add_mcq(S,"OSI Model","Which OSI layer is responsible for routing?",["Data Link","Transport","Network","Session"],2,Difficulty.easy)
+        add_mcq(S,"Protocols","HTTP stands for?",["HyperText Transfer Protocol","HyperText Transmission Protocol","High Transfer Text Protocol","Host Text Transfer Protocol"],0,Difficulty.easy)
+        add_mcq(S,"Addressing","Size of an IPv4 address?",["16 bits","32 bits","64 bits","128 bits"],1,Difficulty.easy)
+        add_mcq(S,"Protocols","Protocol used to assign IP addresses dynamically?",["DNS","FTP","DHCP","ARP"],2,Difficulty.easy)
+        add_mcq(S,"Transport","Main difference between TCP and UDP?",["TCP is faster","UDP is reliable","TCP is connection-oriented/reliable; UDP is connectionless","UDP uses more bandwidth"],2,Difficulty.medium)
+        add_mcq(S,"Addressing","Range of Class C IP addresses?",["0–127","128–191","192–223","224–255"],2,Difficulty.medium)
+        add_mcq(S,"Routing","Routing algorithm used by OSPF?",["Distance Vector","Bellman-Ford","Link State (Dijkstra)","Flooding"],2,Difficulty.medium)
+        add_mcq(S,"Security","What does SSL/TLS provide?",["Faster transmission","Data compression","Encrypted authenticated communication","IP translation"],2,Difficulty.medium)
+        add_mcq(S,"Protocols","Default port for HTTPS?",["80","21","443","8080"],2,Difficulty.medium)
+        add_mcq(S,"OSI Model","Which layer handles error detection using CRC?",["Physical","Data Link","Network","Transport"],1,Difficulty.medium)
+        add_mcq(S,"Addressing","NAT stands for?",["Network Address Translation","Node Allocation Table","Network Access Terminal","Node Address Transfer"],0,Difficulty.medium)
+        add_mcq(S,"Wireless","Standard defining Wi-Fi?",["IEEE 802.3","IEEE 802.11","IEEE 802.1Q","IEEE 802.15"],1,Difficulty.medium)
+        add_mcq(S,"Transport","TCP three-way handshake sequence?",["SYN → ACK → SYN-ACK","SYN → SYN-ACK → ACK","ACK → SYN → SYN-ACK","SYN-ACK → SYN → ACK"],1,Difficulty.hard)
+        add_mcq(S,"Congestion","TCP congestion control mechanisms?",["Sliding window only","Fast retransmit only","Slow Start + Congestion Avoidance + Fast Recovery","Random Early Detection only"],2,Difficulty.hard)
+        add_mcq(S,"Routing","Difference between RIP and OSPF?",["No difference","RIP is link-state; OSPF is distance-vector","RIP is distance-vector with hop count; OSPF is link-state with Dijkstra","RIP is faster for large networks"],2,Difficulty.hard)
+        add_mcq(S,"Security","What does a firewall primarily do?",["Speeds up network","Monitors/controls traffic based on security rules","Assigns IPs","Provides wireless access"],1,Difficulty.hard)
+        add_mcq(S,"Protocols","ARP resolves?",["Domain names to IPs","IPs to MAC addresses","MACs to IPs","IPs to hostnames"],1,Difficulty.hard)
+        add_mcq(S,"Addressing","Usable hosts in a /24 subnet?",["254","256","255","253"],0,Difficulty.hard)
+        add_mcq(S,"Application","Purpose of DNS?",["Encrypts data","Translates domain names to IPs","Assigns dynamic IPs","Routes packets"],1,Difficulty.medium)
 
-# ---------------------------------------------------------------------------
-# DBMS
-# ---------------------------------------------------------------------------
+        # Multi-select (10)
+        add_multi(S,"OSI Model","Layers present in the OSI model? (select all)",["Physical","Session","Presentation","Compilation","Transport"],[0,1,2,4],Difficulty.easy)
+        add_multi(S,"Transport","Features of TCP? (select all)",["Connection-oriented","Reliable delivery","No error checking","Flow control","Congestion control"],[0,1,3,4],Difficulty.medium)
+        add_multi(S,"Protocols","Protocols at Application layer? (select all)",["HTTP","SMTP","IP","FTP","ICMP"],[0,1,3],Difficulty.medium)
+        add_multi(S,"Security","Common network security threats? (select all)",["Man-in-the-Middle","DDoS","SQL Injection","ARP Spoofing","Defragmentation"],[0,1,2,3],Difficulty.medium)
+        add_multi(S,"Addressing","Valid private IP ranges (RFC 1918)? (select all)",["10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","8.8.8.0/24","100.64.0.0/10"],[0,1,2],Difficulty.hard)
+        add_multi(S,"Routing","Routing algorithms? (select all)",["Dijkstra","Bellman-Ford","Merge Sort","Flooding","Distance Vector"],[0,1,3,4],Difficulty.medium)
+        add_multi(S,"Wireless","Frequency bands used by IEEE 802.11? (select all)",["2.4 GHz","5 GHz","6 GHz (Wi-Fi 6E)","10 GHz","60 GHz (WiGig)"],[0,1,2,4],Difficulty.hard)
+        add_multi(S,"Protocols","Which protocols use UDP as transport? (select all)",["DNS (primarily)","TFTP","HTTP","VoIP","FTP"],[0,1,3],Difficulty.hard)
+        add_multi(S,"OSI Model","Functions of the Data Link layer? (select all)",["Framing","Error detection (CRC)","Routing","MAC addressing","Encryption"],[0,1,3],Difficulty.medium)
+        add_multi(S,"Security","Components of PKI? (select all)",["Certificate Authority (CA)","Digital certificates","ARP table","Certificate Revocation List","Private keys"],[0,1,3,4],Difficulty.hard)
 
-DBMS = [
-    mcq("SQL basics", EASY,
-        "What does SQL stand for?",
-        ["Sequential Query Language", "Structured Query Language", "Standard Question Language", "Simple Query Logic"], 1),
-    mcq("SQL basics", EASY,
-        "Which clause filters the rows a SELECT returns?",
-        ["ORDER BY", "GROUP BY", "WHERE", "HAVING"], 2),
-    mcq("Keys", EASY,
-        "Which constraint uniquely identifies each row of a table?",
-        ["Foreign key", "Primary key", "Check constraint", "Unique index"], 1),
-    mcq("SQL basics", EASY,
-        "Which statement removes every row from a table but leaves the table itself in place?",
-        ["DROP TABLE", "DELETE TABLE", "TRUNCATE TABLE", "REMOVE TABLE"], 2),
-    mcq("SQL basics", EASY,
-        "Which clause sorts the rows a query returns?",
-        ["SORT BY", "ORDER BY", "GROUP BY", "ARRANGE BY"], 1),
-    mcq("SQL basics", EASY,
-        "Which aggregate function counts the rows in a group?",
-        ["SUM()", "TOTAL()", "COUNT()", "NUMBER()"], 2),
-    mcq("Transactions", MED,
-        "In the ACID properties, what does the D stand for?",
-        ["Distribution", "Determinism", "Durability", "Dependency"], 2),
-    mcq("Joins", MED,
-        "Which join returns only the rows that have a match in both tables?",
-        ["LEFT JOIN", "RIGHT JOIN", "FULL OUTER JOIN", "INNER JOIN"], 3),
-    mcq("Keys", MED,
-        "What does a foreign key constraint enforce?",
-        [
-            "That the column contains no duplicate values",
-            "Referential integrity: the value must exist in the referenced table",
-            "That the column is never null",
-            "That the column is indexed",
-        ], 1),
-    mcq("Normalisation", MED,
-        "Which normal form removes partial dependency on part of a composite primary key?",
-        ["1NF", "2NF", "3NF", "BCNF"], 1),
-    mcq("Normalisation", MED,
-        "Third normal form removes which kind of dependency?",
-        ["Partial", "Transitive", "Multivalued", "Circular"], 1),
-    mcq("SQL basics", MED,
-        "Which clause filters groups produced by GROUP BY?",
-        ["WHERE", "HAVING", "FILTER", "QUALIFY"], 1),
-    mcq("Indexing", MED,
-        "Which index structure is the usual default in a relational database?",
-        ["Hash table", "B-tree", "Bitmap", "Skip list"], 1),
-    mcq("Joins", MED,
-        "What does a LEFT JOIN return?",
-        [
-            "Only rows matching in both tables",
-            "Every row from the left table, with nulls where the right table has no match",
-            "Every row from the right table, with nulls where the left has no match",
-            "Every combination of rows from both tables",
-        ], 1),
-    mcq("Isolation", HARD,
-        "Which isolation level prevents dirty reads and non-repeatable reads, but still permits phantom reads?",
-        ["READ UNCOMMITTED", "READ COMMITTED", "REPEATABLE READ", "SERIALIZABLE"], 2),
-    mcq("Isolation", HARD,
-        "What is a dirty read?",
-        [
-            "Reading a row that another transaction has written but not yet committed",
-            "Reading the same row twice and getting different values",
-            "Reading a row that has since been deleted",
-            "Reading from a table with no index",
-        ], 0),
-    mcq("Indexing", HARD,
-        "Which statement about a clustered index is true?",
-        [
-            "A table may have many clustered indexes",
-            "It determines the physical order of rows, so a table may have only one",
-            "It stores only the indexed columns, separate from the row data",
-            "It can only be built on a nullable column",
-        ], 1),
-    mcq("NULL handling", HARD,
-        "In standard SQL, what does the expression NULL = NULL evaluate to?",
-        ["TRUE", "FALSE", "NULL, that is unknown", "It is a syntax error"], 2),
+        # Short answer (15)
+        add_short(S,"OSI Model","Difference between OSI model and TCP/IP model?","OSI has 7 layers (reference model). TCP/IP has 4 layers (actual internet implementation): Network Access, Internet, Transport, Application.",Difficulty.easy)
+        add_short(S,"Addressing","What is subnetting and why is it used?","Subnetting divides a network into smaller subnetworks using a subnet mask. Benefits: efficient IP utilisation, smaller broadcast domains, improved security via isolation.",Difficulty.medium)
+        add_short(S,"Transport","Explain the TCP three-way handshake.","1. Client sends SYN. 2. Server replies SYN-ACK. 3. Client sends ACK. Connection established; data transfer begins.",Difficulty.easy)
+        add_short(S,"Routing","Difference between static and dynamic routing?","Static: manually configured, simple, not adaptive. Dynamic: routers exchange info via protocols (RIP, OSPF, BGP), automatically compute paths, adaptive to failures but has overhead.",Difficulty.medium)
+        add_short(S,"Protocols","Difference between HTTP and HTTPS?","HTTP: plaintext on port 80. HTTPS: SSL/TLS encrypted on port 443 — provides confidentiality, integrity, authentication. Prevents eavesdropping and MITM attacks.",Difficulty.easy)
+        add_short(S,"Addressing","Purpose of ARP?","ARP maps IP addresses to MAC addresses within a LAN. Host broadcasts ARP request for destination IP; device with that IP replies with its MAC.",Difficulty.medium)
+        add_short(S,"OSI Model","Role of the Transport layer?","Provides end-to-end communication, segmentation, flow control, error handling, and port-based multiplexing. Main protocols: TCP (reliable) and UDP (best-effort).",Difficulty.medium)
+        add_short(S,"Security","What is a man-in-the-middle attack?","Attacker intercepts communication between two parties, reading or altering messages without detection. Mitigated by HTTPS/TLS, certificate validation, and mutual authentication.",Difficulty.medium)
+        add_short(S,"Congestion","What is TCP slow start?","Slow start begins with cwnd=1 MSS, doubling each RTT until ssthresh, then switches to linear growth (congestion avoidance). Prevents overwhelming the network at connection start.",Difficulty.hard)
+        add_short(S,"Application","How does DNS resolution work step-by-step?","1. Browser cache. 2. OS resolver cache. 3. Recursive resolver (ISP). 4. Root nameserver. 5. TLD nameserver. 6. Authoritative nameserver returns IP. 7. Resolver caches and returns IP to client.",Difficulty.medium)
+        add_short(S,"Security","What is a DDoS attack and how can it be mitigated?","DDoS floods a server with traffic from many sources, exhausting resources. Mitigations: rate limiting, traffic scrubbing (CDN/Anycast), IP blacklisting, SYN cookies, ISP upstream filtering.",Difficulty.hard)
+        add_short(S,"Wireless","What is CSMA/CA and why used in Wi-Fi?","CSMA/CA (Collision Avoidance): nodes wait and use random backoff before transmitting. Used in Wi-Fi because nodes cannot detect collisions while transmitting (unlike wired CSMA/CD).",Difficulty.hard)
+        add_short(S,"Routing","What is BGP?","BGP (Border Gateway Protocol) is the inter-domain routing protocol of the internet, exchanging routing information between Autonomous Systems using path-vector algorithm. The 'glue' of the internet.",Difficulty.hard)
+        add_short(S,"OSI Model","What does the Physical layer do?","Transmits raw bits over a physical medium (cable, fibre, radio). Defines electrical/optical/mechanical specs, bit encoding, signal modulation, and data rate. No framing or addressing.",Difficulty.easy)
+        add_short(S,"Transport","What is multiplexing in TCP/UDP?","Multiplexing lets multiple apps share one network connection using port numbers. The Transport layer combines data from multiple sockets for transmission; the receiver demultiplexes by port to deliver to the correct app.",Difficulty.medium)
 
-    short("Keys", EASY,
-          "What is a primary key, and what rules must it satisfy?",
-          "A primary key is the column or set of columns that uniquely identifies each row of a "
-          "table. It must be unique across every row and may never be null, and a table may have only "
-          "one. The database normally enforces it with a unique index, which also makes lookups by "
-          "key fast. A key made of several columns is a composite key. A surrogate key, such as an "
-          "auto-generated id, is often preferred to a natural key because it is stable even when the "
-          "real-world value changes."),
-    short("Keys", EASY,
-          "What is a foreign key, and what does it guarantee?",
-          "A foreign key is a column or set of columns in one table whose values must match a primary "
-          "or unique key in another table, or be null. It guarantees referential integrity: no row "
-          "can reference a parent that does not exist, so orphaned rows cannot be created. The "
-          "constraint also governs what happens when a parent is changed or deleted, through actions "
-          "such as CASCADE, SET NULL or RESTRICT."),
-    short("Normalisation", MED,
-          "What is normalisation, and what problems does it solve?",
-          "Normalisation is the process of organising columns into tables so that each fact is stored "
-          "in exactly one place, by decomposing tables according to their functional dependencies. It "
-          "removes redundancy, which in turn removes the update anomaly where one copy of a value is "
-          "changed and another is missed, the insertion anomaly where a fact cannot be recorded "
-          "because unrelated data is unknown, and the deletion anomaly where removing one row "
-          "destroys an unrelated fact. The cost is more tables and therefore more joins, which is why "
-          "reporting systems sometimes denormalise deliberately."),
-    short("SQL basics", MED,
-          "Distinguish DELETE, TRUNCATE and DROP.",
-          "DELETE is a DML statement that removes rows one at a time, can be restricted with a WHERE "
-          "clause, fires triggers, is logged per row and can be rolled back. TRUNCATE is a DDL "
-          "statement that removes every row at once by deallocating the pages; it is far faster on a "
-          "large table, usually does not fire row triggers, and typically resets identity counters, "
-          "but takes no WHERE clause. DROP is DDL that removes the table definition itself along with "
-          "its data, indexes and constraints."),
-    short("Transactions", MED,
-          "What is a transaction, and what does committing one mean?",
-          "A transaction is a sequence of operations treated as a single indivisible unit of work: "
-          "either all of its effects are applied or none are. It begins explicitly or implicitly, and "
-          "ends with COMMIT, which makes its changes permanent and visible to other transactions, or "
-          "ROLLBACK, which discards them and restores the prior state. The classic example is a "
-          "transfer between two accounts, where debiting one and crediting the other must not be "
-          "separable. Committing also means the change survives a crash, which is the durability "
-          "guarantee."),
-    short("Indexing", HARD,
-          "What is an index, and what does it cost?",
-          "An index is a separate structure, usually a B-tree, that maps values of one or more columns "
-          "to the rows containing them, so the engine can find matching rows without scanning the "
-          "whole table. It turns lookups, range scans and sorted retrieval on those columns from "
-          "linear into logarithmic work, and can also enforce uniqueness. The cost is storage, and "
-          "slower writes, because every insert, update or delete must maintain every affected index. "
-          "Indexes on rarely queried columns, or on columns with very few distinct values, often cost "
-          "more than they return."),
-    short("Indexing", HARD,
-          "Distinguish a clustered index from a non-clustered index.",
-          "A clustered index determines the physical order in which rows are stored, so the index is "
-          "the table; there can be only one per table, and range queries on its key are very "
-          "efficient because matching rows are physically adjacent. A non-clustered index is a "
-          "separate structure holding the key values with pointers back to the rows, so a table may "
-          "have many. Reading columns not held in a non-clustered index requires a second lookup into "
-          "the table, which is why including extra columns in the index - a covering index - can "
-          "avoid that step."),
+        # Long answer (10)
+        add_long(S,"OSI Model","Explain all 7 OSI layers, their functions, and an example protocol for each.","Physical: bit transmission (Ethernet cables). Data Link: framing, MAC, CRC (Ethernet, Wi-Fi). Network: IP routing (IP, ICMP). Transport: end-to-end delivery (TCP, UDP). Session: session management (NetBIOS). Presentation: formatting, encryption (SSL). Application: user services (HTTP, FTP, DNS). Each layer serves the layer above and uses the layer below via well-defined interfaces.",Difficulty.medium)
+        add_long(S,"Transport","Compare TCP and UDP. Describe TCP's reliability mechanisms.","TCP: connection-oriented, reliable, ordered, flow+congestion controlled. Use for web, email, file transfer. UDP: connectionless, unreliable, low latency. Use for DNS, VoIP, gaming. TCP reliability: sequence numbers, ACKs, retransmission on timeout, sliding window, checksums, 3-way handshake.",Difficulty.medium)
+        add_long(S,"Routing","How does OSPF (link-state) work? Compare with RIP (distance-vector).","Link-state: each router floods LSAs to all routers, building a full topology. Each runs Dijkstra independently. OSPF adds areas, DR/BDR, supports VLSM. Distance-vector: share routing tables with neighbours, Bellman-Ford. RIP: hop count metric (max 15), slow convergence, count-to-infinity. OSPF scales better and converges faster.",Difficulty.hard)
+        add_long(S,"Security","Describe the TLS handshake and how it provides security.","1. Client Hello (ciphers, random). 2. Server Hello + certificate. 3. Client verifies cert. 4. Key exchange (ECDHE for forward secrecy). 5. Session keys derived. 6. Finished messages (MAC). Data encrypted with symmetric key (AES). Provides: confidentiality, integrity (HMAC), authentication. TLS 1.3: 1-RTT, mandatory forward secrecy.",Difficulty.hard)
+        add_long(S,"Addressing","Explain IPv4 vs IPv6 and transition mechanisms.","IPv4: 32-bit, ~4.3B addresses, NAT for scarcity. IPv6: 128-bit, 3.4×10^38 addresses, no NAT, SLAAC, mandatory IPSec, simplified header, multicast. Transition: dual stack, tunnelling (6to4, Teredo), NAT64/DNS64. IPv6 adoption growing but IPv4 persists via NAT.",Difficulty.hard)
+        add_long(S,"Congestion","Explain TCP congestion control: Slow Start, Congestion Avoidance, Fast Retransmit, Fast Recovery.","Slow Start: cwnd doubles per RTT until ssthresh. Congestion Avoidance: cwnd +1 MSS per RTT. Timeout: ssthresh=cwnd/2, cwnd=1 (restart). Fast Retransmit: 3 duplicate ACKs → immediate retransmit. Fast Recovery: ssthresh=cwnd/2, cwnd=ssthresh+3, skip Slow Start. CUBIC and BBR are modern high-bandwidth alternatives.",Difficulty.hard)
+        add_long(S,"Wireless","Explain IEEE 802.11 Wi-Fi: CSMA/CA, WPA3, and MIMO.","CSMA/CA: wait DIFS + random backoff, optional RTS/CTS. Security evolution: WEP (broken) → WPA → WPA2 (AES-CCMP) → WPA3 (SAE, forward secrecy). MIMO: multiple antennas transmit simultaneously (spatial multiplexing). 802.11ax (Wi-Fi 6) adds OFDMA, MU-MIMO, BSS coloring for dense deployments.",Difficulty.hard)
+        add_long(S,"Application","Describe HTTP/1.1, HTTP/2, and HTTP/3 differences and improvements.","HTTP/1.1: text-based, one request per connection, head-of-line blocking. HTTP/2: binary, multiplexed streams, HPACK header compression, server push. HTTP/3: QUIC (UDP), eliminates TCP HOL blocking, 0-RTT handshake, built-in TLS 1.3. Each generation reduces latency and improves throughput for web applications.",Difficulty.hard)
+        add_long(S,"OSI Model","Explain the Data Link layer: framing, error detection, MAC, switches vs hubs.","Framing: wraps IP packets with header/trailer. Error detection: CRC appended; receiver recomputes, discards corrupt frames. MAC: 48-bit hardware addresses; ARP resolves IP→MAC. Switch: Layer 2, learns MAC-to-port table, forwards only to correct port. Hub: Layer 1, broadcasts to all ports. Switches replaced hubs for efficiency and security.",Difficulty.medium)
+        add_long(S,"Security","Explain firewalls, IDS/IPS, VPNs, and DMZ architecture.","Firewall: filters by IP/port/protocol; stateful tracks connection state. IDS: monitors, alerts on suspicious traffic (signature/anomaly-based). IPS: IDS + active blocking. VPN: encrypted tunnel (IPSec, WireGuard) for secure remote access. DMZ: segment between two firewalls hosting public-facing servers — limits blast radius if compromised.",Difficulty.hard)
 
-    essay("Transactions", MED,
-          "Explain the ACID properties, illustrating each with a bank transfer between two accounts.",
-          "Atomicity means a transaction is all or nothing. Debiting one account and crediting the "
-          "other are one unit, so a crash between the two steps leaves neither applied rather than "
-          "money vanishing; the database achieves this by undoing partial work from its log. "
-          "Consistency means a transaction moves the database from one valid state to another, "
-          "respecting every declared constraint - the sum of the two balances is unchanged, no "
-          "balance violates a check constraint, and no foreign key is left dangling. If the "
-          "transaction would break a rule it is rejected entirely. Isolation means concurrent "
-          "transactions do not observe each other's partial work: a second transaction reading both "
-          "balances must not see the debit without the credit, which the engine provides through "
-          "locking or multiversion concurrency control, tunable through isolation levels that trade "
-          "strictness against throughput. Durability means that once the commit is acknowledged, the "
-          "transfer survives a power failure, because the change was written to a persistent "
-          "write-ahead log before the commit was reported, and the log can replay it during recovery. "
-          "Together the four let application code treat a multi-step change as if it were a single "
-          "instruction on a machine no one else is using."),
-    essay("Normalisation", MED,
-          "Explain first, second and third normal form, working a single example table through each "
-          "stage.",
-          "Start with an unnormalised Orders table holding order_id, customer_name, customer_city, "
-          "and a single column listing several products with their prices. First normal form requires "
-          "every column to hold one atomic value and forbids repeating groups, so the product list is "
-          "split into one row per product, giving a composite primary key of order_id and product_id. "
-          "The table is now in 1NF but every row repeats the customer's name and city. Second normal "
-          "form requires every non-key column to depend on the whole composite key, not part of it. "
-          "customer_name depends only on order_id, and product_price depends only on product_id, so "
-          "both are partial dependencies. Splitting into Orders holding order_id, customer_name and "
-          "customer_city, Products holding product_id and product_price, and OrderLines holding the "
-          "two keys with quantity, reaches 2NF. Third normal form additionally forbids a non-key "
-          "column depending on another non-key column. If customer_city is determined by "
-          "customer_id rather than by the order, that is a transitive dependency, removed by "
-          "extracting a Customers table holding customer_id, customer_name and customer_city, and "
-          "leaving only customer_id in Orders. The result stores each fact once: changing a "
-          "customer's city is a single-row update that cannot leave inconsistent copies behind."),
-    essay("Joins", HARD,
-          "Describe the SQL join types. For each, say which rows it returns and give a situation "
-          "where it is the right choice.",
-          "An INNER JOIN returns only rows whose join condition is satisfied in both tables, "
-          "discarding unmatched rows on either side. It is the right choice when a row is meaningless "
-          "without its counterpart, such as listing orders together with the customer who placed "
-          "them. A LEFT OUTER JOIN returns every row from the left table, filling the right-hand "
-          "columns with nulls where there is no match. It is what to use when the left table is the "
-          "subject of the report and the right is optional detail, such as listing every customer "
-          "with their order count including those who have ordered nothing; adding a WHERE clause "
-          "testing the right side for null turns it into an anti-join that finds exactly those "
-          "non-matching rows. A RIGHT OUTER JOIN is its mirror image and is usually rewritten as a "
-          "LEFT JOIN with the tables swapped, for readability. A FULL OUTER JOIN returns every row "
-          "from both tables, padding with nulls in either direction, which suits reconciling two "
-          "datasets when either side may contain rows the other lacks. A CROSS JOIN returns the "
-          "Cartesian product of both tables, every combination, which is deliberate only when "
-          "generating combinations such as pairing every product with every region. A SELF JOIN is "
-          "any of the above with a table joined to itself under two aliases, used for hierarchies "
-          "such as matching each employee to their manager. A common defect is filtering the "
-          "null-padded side of an outer join in the WHERE clause, which discards the unmatched rows "
-          "and silently reduces the query to an inner join; the condition belongs in the ON clause "
-          "instead."),
-    essay("Concurrency", HARD,
-          "Explain concurrency control in a relational database. Cover the read anomalies, the "
-          "isolation levels that prevent each, and the two main implementation strategies.",
-          "Running transactions concurrently risks four anomalies. A lost update occurs when two "
-          "transactions read the same value and both write back, so one write is overwritten. A dirty "
-          "read occurs when one transaction reads data another has written but not committed, and "
-          "which may yet be rolled back. A non-repeatable read occurs when a transaction reads a row "
-          "twice and sees different values because another committed in between. A phantom read "
-          "occurs when a transaction reruns a range query and finds rows that were not there before, "
-          "because another transaction inserted matching rows. The SQL standard defines four "
-          "isolation levels against these. READ UNCOMMITTED permits all of them and is rarely useful. "
-          "READ COMMITTED prevents dirty reads by reading only committed data, and is the common "
-          "default. REPEATABLE READ additionally guarantees a row read twice yields the same value, "
-          "but still permits phantoms in the standard. SERIALIZABLE prevents all of them, giving a "
-          "result equivalent to running the transactions one after another, at the highest cost in "
-          "blocking or aborts. Two strategies implement this. Pessimistic locking acquires shared "
-          "locks for reads and exclusive locks for writes, held to commit under two-phase locking; "
-          "it is simple but readers block writers and deadlocks must be detected and one transaction "
-          "aborted. Multiversion concurrency control instead keeps several versions of each row, so a "
-          "reader sees a consistent snapshot as of its start and never blocks a writer, at the cost "
-          "of storing old versions and cleaning them up later. Most modern engines use MVCC for reads "
-          "and locking for writes."),
-    essay("Query processing", HARD,
-          "Explain how a relational database decides how to execute a query, and what a developer can "
-          "do to help it.",
-          "A query passes through several stages. The parser checks syntax and produces a tree; the "
-          "binder resolves table and column names against the catalogue and checks permissions and "
-          "types. The rewriter applies transformations that are always safe, such as expanding views, "
-          "flattening subqueries into joins and pushing predicates closer to the tables they filter. "
-          "The optimiser then enumerates alternative physical plans for the same logical result, "
-          "differing in join order, join algorithm and access method, and costs each one. Cost is "
-          "estimated, not measured, from statistics the engine maintains about each table: row "
-          "counts, the number of distinct values in a column, and histograms of value distribution. "
-          "From these it estimates the selectivity of each predicate and therefore how many rows flow "
-          "between operators, then scores plans on expected page reads and CPU work. It chooses "
-          "between a sequential scan and an index scan depending on how selective the filter is - an "
-          "index is a loss when a large fraction of the table qualifies, because random row lookups "
-          "cost more than reading pages in order. For joins it chooses among nested loops, which suit "
-          "a small outer input with an index on the inner side, hash join, which suits large unsorted "
-          "inputs on an equality condition, and merge join, which suits inputs already sorted on the "
-          "join key. Bad plans usually trace to bad estimates: stale statistics, a correlation between "
-          "columns the optimiser assumes independent, or a predicate it cannot reason about, such as "
-          "a function applied to an indexed column, which prevents the index being used at all. A "
-          "developer helps by keeping statistics current, writing predicates directly against indexed "
-          "columns rather than wrapping them in functions, indexing the columns actually filtered and "
-          "joined on, selecting only the columns needed so a covering index can be used, and reading "
-          "the plan the engine actually chose with EXPLAIN rather than guessing."),
-]
+        # Image upload (10)
+        add_image(S,"OSI Model","Draw the 7-layer OSI model and label each layer with its function and an example protocol.",Difficulty.easy)
+        add_image(S,"Transport","Draw the TCP three-way handshake timeline between client and server.",Difficulty.easy)
+        add_image(S,"Addressing","Divide 192.168.10.0/24 into 4 subnets. Show network address, broadcast, and host range for each.",Difficulty.medium)
+        add_image(S,"Routing","Draw 6 routers and trace Dijkstra's shortest path from Router A to Router F.",Difficulty.hard)
+        add_image(S,"Security","Draw a network topology with DMZ, web server, internal firewall, external firewall, and internet.",Difficulty.medium)
+        add_image(S,"Protocols","Draw the HTTP request-response cycle: DNS resolution, TCP connection, HTTP request/response.",Difficulty.medium)
+        add_image(S,"OSI Model","Draw data encapsulation from Application to Physical layer, labeling each PDU.",Difficulty.medium)
+        add_image(S,"Congestion","Draw TCP congestion window over time: Slow Start, Congestion Avoidance, packet loss, Fast Recovery.",Difficulty.hard)
+        add_image(S,"Routing","Draw and compare distance-vector vs link-state routing with topology and update propagation.",Difficulty.hard)
+        add_image(S,"Security","Sketch TLS handshake sequence diagram between browser and server.",Difficulty.hard)
 
+        db.commit()
+        print(f"  Done: {S}")
+    else:
+        print(f"  Skipping {S} (already seeded)")
 
-QUESTIONS: Dict[str, List[dict]] = {
-    "Python": PYTHON,
-    "Java": JAVA,
-    "Computer Networks": NETWORKS,
-    "DBMS": DBMS,
-}
+    # =========================================================================
+    # DBMS
+    # =========================================================================
+    S = "DBMS"
+    if subject_count(S) == 0:
+        print(f"Seeding {S}...")
 
+        # MCQ (20)
+        add_mcq(S,"Basics","DBMS stands for?",["Data Building Management System","Database Management System","Data Batch Management Service","Distributed Backup Management System"],1,Difficulty.easy)
+        add_mcq(S,"SQL","SQL command to retrieve data?",["INSERT","UPDATE","SELECT","DELETE"],2,Difficulty.easy)
+        add_mcq(S,"SQL","SQL clause to filter rows?",["ORDER BY","GROUP BY","WHERE","HAVING"],2,Difficulty.easy)
+        add_mcq(S,"Keys","What is a primary key?",["Foreign reference to another table","A key that can be null","A column uniquely identifying each row","A key shared by multiple tables"],2,Difficulty.easy)
+        add_mcq(S,"Normalization","1NF requires?",["No duplicate columns","Atomic values, no repeating groups","No partial dependency","No transitive dependency"],1,Difficulty.easy)
+        add_mcq(S,"Transactions","ACID stands for?",["Atomicity, Consistency, Integrity, Durability","Atomicity, Consistency, Isolation, Durability","Access, Consistency, Isolation, Data","Atomic, Commit, Integrity, Delete"],1,Difficulty.medium)
+        add_mcq(S,"SQL","JOIN returning all rows from both tables with NULLs where no match?",["INNER JOIN","LEFT JOIN","RIGHT JOIN","FULL OUTER JOIN"],3,Difficulty.medium)
+        add_mcq(S,"Normalization","Normal form eliminating transitive dependencies?",["1NF","2NF","3NF","BCNF"],2,Difficulty.medium)
+        add_mcq(S,"Indexing","Time complexity of a B-tree lookup?",["O(1)","O(log n)","O(n)","O(n log n)"],1,Difficulty.medium)
+        add_mcq(S,"Concurrency","What is a deadlock in DBMS?",["Query that never returns","Two transactions waiting for each other's locks","Table with no PK","Corrupted index"],1,Difficulty.medium)
+        add_mcq(S,"ER Model","Diamond shape in ER diagram represents?",["Entity","Attribute","Relationship","Key attribute"],2,Difficulty.medium)
+        add_mcq(S,"Keys","What is a foreign key?",["Duplicate primary key","References PK of another table","Nullable key","Composite primary key"],1,Difficulty.medium)
+        add_mcq(S,"SQL","What does GROUP BY do?",["Sorts rows","Filters rows","Groups rows for aggregate functions","Joins tables"],2,Difficulty.medium)
+        add_mcq(S,"Transactions","Isolation level preventing dirty reads but allowing non-repeatable reads?",["Read Uncommitted","Read Committed","Repeatable Read","Serializable"],1,Difficulty.hard)
+        add_mcq(S,"Indexing","Data structure most commonly used for DB indexes?",["Hash table","B+ tree","AVL tree","Skip list"],1,Difficulty.hard)
+        add_mcq(S,"Normalization","BCNF's constraint beyond 3NF?",["No null values","Every determinant must be a candidate key","No multi-valued dependencies","No join dependencies"],1,Difficulty.hard)
+        add_mcq(S,"Query Processing","What does a query optimiser do?",["Caches queries","Transforms query into efficient execution plan","Checks SQL syntax","Maintains indexes"],1,Difficulty.hard)
+        add_mcq(S,"NoSQL","BASE stands for?",["Basic Availability, Soft state, Eventual consistency","Balanced Atomicity, Strong Execution","Binary Access, Secure Encoding","Batch Atomicity, Stable Events"],0,Difficulty.hard)
+        add_mcq(S,"Transactions","Concurrency control using timestamps?",["Two-phase locking","Timestamp ordering","MVCC","Snapshot isolation"],1,Difficulty.hard)
+        add_mcq(S,"SQL","Difference between DELETE and TRUNCATE?",["No difference","DELETE is DDL; TRUNCATE is DML","DELETE is DML (rollback-able); TRUNCATE is DDL (faster, no rollback)","TRUNCATE removes structure"],2,Difficulty.hard)
 
-# ---------------------------------------------------------------------------
-# Insertion
-# ---------------------------------------------------------------------------
+        # Multi-select (10)
+        add_multi(S,"SQL","Valid SQL aggregate functions? (select all)",["COUNT","SUM","TRIM","AVG","MAX"],[0,1,3,4],Difficulty.easy)
+        add_multi(S,"Keys","Types of keys in relational databases? (select all)",["Primary key","Foreign key","Candidate key","Super key","Meta key"],[0,1,2,3],Difficulty.medium)
+        add_multi(S,"Normalization","Anomalies normalization helps avoid? (select all)",["Insertion anomaly","Update anomaly","Deletion anomaly","Retrieval anomaly"],[0,1,2],Difficulty.medium)
+        add_multi(S,"Transactions","ACID properties? (select all)",["Atomicity","Consistency","Isolation","Durability","Availability"],[0,1,2,3],Difficulty.medium)
+        add_multi(S,"SQL","DML statements? (select all)",["SELECT","INSERT","UPDATE","DELETE","DROP"],[0,1,2,3],Difficulty.medium)
+        add_multi(S,"Indexing","Types of database indexes? (select all)",["Clustered index","Non-clustered index","Bitmap index","Foreign index","Full-text index"],[0,1,2,4],Difficulty.hard)
+        add_multi(S,"Concurrency","Valid concurrency control techniques? (select all)",["Two-phase locking","Timestamp ordering","MVCC","Random scheduling","Snapshot isolation"],[0,1,2,4],Difficulty.hard)
+        add_multi(S,"NoSQL","Categories of NoSQL databases? (select all)",["Document stores","Key-value stores","Column-family stores","Relational stores","Graph databases"],[0,1,2,4],Difficulty.medium)
+        add_multi(S,"SQL","Valid SQL JOIN types? (select all)",["INNER JOIN","LEFT JOIN","RIGHT JOIN","FULL OUTER JOIN","DIAGONAL JOIN"],[0,1,2,3],Difficulty.easy)
+        add_multi(S,"ER Model","Valid ER diagram elements? (select all)",["Entity","Attribute","Relationship","Method","Cardinality"],[0,1,2,4],Difficulty.medium)
 
-def _insert_subject(db: Session, subject: str, specs: List[dict], created_by: Optional[int]) -> int:
-    for spec in specs:
-        question = Question(
-            subject=subject,
-            topic=spec["topic"],
-            question_type=spec["question_type"],
-            difficulty=spec["difficulty"],
-            prompt=spec["prompt"],
-            max_marks=spec["max_marks"],
-            model_answer=spec.get("model_answer"),
-            created_by=created_by,
-        )
-        db.add(question)
-        db.flush()  # need question.id before attaching options
-        for option in spec.get("options", []):
-            db.add(
-                Option(
-                    question_id=question.id,
-                    text=option["text"],
-                    is_correct=option["is_correct"],
-                )
-            )
-    return len(specs)
+        # Short answer (15)
+        add_short(S,"Basics","Difference between a DBMS and a file system?","DBMS: structured storage, query language, ACID transactions, concurrency control, security. File system: unstructured files, no querying, no concurrency control, no integrity constraints.",Difficulty.easy)
+        add_short(S,"SQL","Difference between WHERE and HAVING?","WHERE filters rows before grouping (individual rows). HAVING filters groups after GROUP BY (aggregated results).",Difficulty.easy)
+        add_short(S,"Keys","Difference between primary key and foreign key?","Primary key: uniquely identifies each row in its table, cannot be null/duplicate. Foreign key: references a PK in another table, enforcing referential integrity.",Difficulty.easy)
+        add_short(S,"Transactions","Explain ACID properties.","Atomicity: all-or-nothing. Consistency: DB moves between valid states. Isolation: concurrent transactions appear serial. Durability: committed data survives crashes.",Difficulty.medium)
+        add_short(S,"Normalization","What is data redundancy and why is it a problem?","Redundancy: same data stored in multiple places. Causes insert/update/delete anomalies, inconsistency, and wasted storage. Normalization eliminates it.",Difficulty.medium)
+        add_short(S,"SQL","Difference between INNER JOIN and LEFT JOIN?","INNER JOIN: only matching rows from both tables. LEFT JOIN: all left rows + matching right rows (NULLs for non-matches).",Difficulty.medium)
+        add_short(S,"Indexing","What is a B+ tree index and why is it preferred?","B+ tree: balanced tree with data only in linked leaf nodes. O(log n) point queries; efficient range queries via leaf traversal. Predictable performance.",Difficulty.hard)
+        add_short(S,"Normalization","Difference between 2NF and 3NF?","2NF: eliminate partial dependencies (non-key attr depending on part of composite key). 3NF: eliminate transitive dependencies (non-key attr depending on another non-key attr).",Difficulty.medium)
+        add_short(S,"Concurrency","What is a dirty read and what prevents it?","Dirty read: reading uncommitted data from another transaction that may later roll back. Prevented by Read Committed isolation level.",Difficulty.hard)
+        add_short(S,"SQL","What is a subquery? Give an example.","A query nested inside another SQL statement. Example: SELECT name FROM employees WHERE dept_id = (SELECT id FROM departments WHERE name='HR').",Difficulty.medium)
+        add_short(S,"ER Model","What is cardinality in an ER diagram?","The numerical relationship between entities: 1:1, 1:N, or M:N. Determines table structure (M:N requires a junction table).",Difficulty.medium)
+        add_short(S,"Indexing","Trade-offs of adding indexes?","Indexes speed up SELECTs but slow INSERT/UPDATE/DELETE (index must update) and consume disk space. Over-indexing degrades write performance.",Difficulty.hard)
+        add_short(S,"Transactions","What is two-phase locking (2PL)?","2PL: Growing phase (only acquire locks) then Shrinking phase (only release locks). Guarantees serializability.",Difficulty.hard)
+        add_short(S,"NoSQL","When to choose NoSQL over relational?","NoSQL: unstructured/schema-less data, horizontal scaling, high throughput, simple access patterns. RDBMS: complex queries, strong consistency, well-defined schemas.",Difficulty.hard)
+        add_short(S,"SQL","What does the DISTINCT keyword do?","DISTINCT removes duplicate rows from a result set. Example: SELECT DISTINCT city FROM customers — returns each city once.",Difficulty.easy)
 
+        # Long answer (10)
+        add_long(S,"Normalization","Explain normalization from 1NF to BCNF with examples.","1NF: atomic values, no repeating groups. 2NF: remove partial dependencies (non-key attr depending on part of composite key). 3NF: remove transitive dependencies (non-key → non-key). BCNF: every determinant must be a candidate key — stricter than 3NF. Each step decomposes tables to eliminate anomalies.",Difficulty.medium)
+        add_long(S,"Transactions","Describe ACID, isolation levels, and concurrency anomalies.","ACID ensures correctness. Anomalies: dirty read (uncommitted data), non-repeatable read (value changes between reads), phantom read (new rows appear), lost update. Isolation levels from weakest to strongest: Read Uncommitted, Read Committed, Repeatable Read, Serializable. Higher isolation = lower concurrency. 2PL and MVCC implement isolation.",Difficulty.hard)
+        add_long(S,"SQL","Explain SQL joins: INNER, LEFT, RIGHT, FULL OUTER, CROSS, SELF.","INNER: matching rows only. LEFT: all left + matching right (NULLs). RIGHT: all right + matching left. FULL OUTER: all rows, NULLs where no match. CROSS: Cartesian product. SELF: table joined to itself (hierarchical data, e.g. employee → manager). Choosing correctly determines result completeness.",Difficulty.medium)
+        add_long(S,"Indexing","Explain B+ tree indexes: structure, point queries, range queries, clustered vs non-clustered.","B+ tree: internal nodes navigate, leaf nodes hold (key, pointer) linked in doubly linked list. Point: O(log n) tree traversal. Range: find start, scan leaf list. Clustered: leaf nodes contain data rows (one per table). Non-clustered: leaf nodes hold row pointers (many per table). Fill factor controls page density.",Difficulty.hard)
+        add_long(S,"ER Model","Describe the ER model and conversion to relational tables.","Entity: real-world object. Attribute: property (underline key attr). Relationship: association. Cardinality: 1:1 (FK in either), 1:N (FK on N side), M:N (junction table). Weak entity: depends on owner. Converting: each entity → table, M:N → junction table, 1:N → FK in child table.",Difficulty.medium)
+        add_long(S,"Query Processing","Describe how a DBMS processes a SQL query.","1. Parsing: SQL → parse tree (syntax + semantic checks). 2. Rewrite: push selections down, merge projections. 3. Plan generation: enumerate join orders and access paths. 4. Cost estimation: use statistics (table sizes, histograms). 5. Optimiser picks lowest-cost plan. 6. Execution engine runs plan page-by-page via buffer pool. Fresh statistics (ANALYZE) are critical.",Difficulty.hard)
+        add_long(S,"Normalization","Explain functional dependencies and Armstrong's axioms.","FD X→Y: knowing X uniquely determines Y. Armstrong's axioms: Reflexivity (Y⊆X → X→Y), Augmentation (X→Y → XZ→YZ), Transitivity (X→Y, Y→Z → X→Z). Derived rules: Union, Decomposition. Closure X+ = all attributes determined by X. Candidate keys: minimal set with closure = all attributes. Normal forms are defined by which FDs are allowed.",Difficulty.hard)
+        add_long(S,"NoSQL","Compare RDBMS vs NoSQL and explain CAP theorem.","RDBMS: strong schema, ACID, SQL, vertical scaling, complex queries. NoSQL: flexible schema, horizontal scaling, eventual consistency, simple access. CAP: distributed systems can guarantee at most 2 of Consistency, Availability, Partition Tolerance. Systems choose CP (HBase, MongoDB) or AP (Cassandra, DynamoDB). BASE vs ACID trade-off drives NoSQL design.",Difficulty.hard)
+        add_long(S,"Concurrency","Explain MVCC and how it differs from two-phase locking.","MVCC: multiple data versions. Readers read a consistent snapshot without blocking writers; writers create new versions without blocking readers. High concurrency. 2PL: strict locking — readers may block writers and vice versa. MVCC requires GC of old versions (PostgreSQL VACUUM). PostgreSQL, Oracle, InnoDB all use MVCC.",Difficulty.hard)
+        add_long(S,"SQL","Explain window functions. How do they differ from GROUP BY?","Window functions compute over a sliding window without collapsing rows. Syntax: FUNC() OVER (PARTITION BY col ORDER BY col ROWS frame). Examples: ROW_NUMBER(), RANK(), SUM() for running totals, LAG()/LEAD() for adjacent rows, moving AVG(). GROUP BY collapses to one row per group; window functions add a computed column while keeping all rows. Essential for analytics.",Difficulty.hard)
 
-def seed_questions(db: Session) -> Dict[str, int]:
-    """
-    Insert every subject that has no questions yet.
+        # Image upload (10)
+        add_image(S,"ER Model","Draw an ER diagram for a university: Student, Course, Instructor, Department. Show relationships and cardinalities.",Difficulty.medium)
+        add_image(S,"Normalization","Normalize StudentID, StudentName, CourseID, CourseName, InstructorID, InstructorName to 3NF. Show each step.",Difficulty.hard)
+        add_image(S,"SQL","Write SQL queries to: (a) find the second highest salary, (b) employees above department average, (c) departments with >5 employees.",Difficulty.hard)
+        add_image(S,"Indexing","Draw a B+ tree of order 3 after inserting: 10, 20, 5, 6, 12, 30, 7, 17. Show all splits.",Difficulty.hard)
+        add_image(S,"Transactions","Draw a schedule with T1 and T2. Show a non-serializable schedule and the 2PL lock table for the serializable version.",Difficulty.hard)
+        add_image(S,"SQL","Write a query with JOIN, GROUP BY, HAVING, ORDER BY to find the top 3 departments by average salary (min 3 employees).",Difficulty.medium)
+        add_image(S,"ER Model","Convert to relational schema: Library has Books and Members. Members borrow Books (M:N). Include all attributes and constraints.",Difficulty.medium)
+        add_image(S,"Normalization","Identify functional dependencies in a given table, determine the highest normal form, and decompose to BCNF.",Difficulty.hard)
+        add_image(S,"Query Processing","Draw the query execution plan for: SELECT dept, AVG(salary) FROM employees WHERE salary>50000 GROUP BY dept HAVING AVG(salary)>70000.",Difficulty.hard)
+        add_image(S,"SQL","Write SQL to create an e-commerce schema: Customer, Product, Order, OrderItem with PK, FK, NOT NULL, and CHECK constraints.",Difficulty.medium)
 
-    Returns {subject: number inserted}, where 0 means the subject was already
-    populated and left alone. Attribution goes to the first admin if one
-    exists; created_by is nullable, so an unseeded user table is fine.
-    """
-    admin = db.query(User).filter(User.role == Role.admin).order_by(User.id).first()
-    created_by = admin.id if admin else None
+        db.commit()
+        print(f"  Done: {S}")
+    else:
+        print(f"  Skipping {S} (already seeded)")
 
-    inserted: Dict[str, int] = {}
-    for subject, specs in QUESTIONS.items():
-        if db.query(Question).filter(Question.subject == subject).count():
-            inserted[subject] = 0
-            continue
-        inserted[subject] = _insert_subject(db, subject, specs, created_by)
+    # Summary
+    print("\nQuestion bank summary:")
+    for subj in ["Python", "Java", "Computer Networks", "DBMS"]:
+        count = db.query(Question).filter(Question.subject == subj).count()
+        print(f"  {subj}: {count} questions")
 
-    db.commit()
-    return inserted
-
-
-def main() -> None:
-    db = SessionLocal()
-    try:
-        for subject, count in seed_questions(db).items():
-            if count:
-                print(f"{subject}: inserted {count} questions")
-            else:
-                print(f"{subject}: skipped (subject already has questions)")
-    finally:
-        db.close()
-
-
-if __name__ == "__main__":
-    main()
+finally:
+    db.close()

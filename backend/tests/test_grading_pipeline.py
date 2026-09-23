@@ -233,7 +233,26 @@ def test_a_flagged_sitting_is_held_back_from_publication(db_session, marked_sitt
 # Examiner endpoints
 # ---------------------------------------------------------------------------
 
-def test_queue_shows_the_essay_and_hides_the_settled_mcq(client, db_session, marked_sitting, examiner_headers):
+def _paper_answers(client, examiner_headers, session_id):
+    response = client.get(
+        f"/grading/sessions/{session_id}/answers", headers=examiner_headers
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["answers"]
+
+
+def _subjective_answer_id(client, examiner_headers, marked_sitting):
+    answers = _paper_answers(
+        client, examiner_headers, marked_sitting["session"].id
+    )
+    return next(
+        answer["answer_id"]
+        for answer in answers
+        if answer["question_id"] == marked_sitting["essay"].id
+    )
+
+
+def test_queue_groups_review_work_by_complete_paper(client, db_session, marked_sitting, examiner_headers):
     finalise_session(db_session, marked_sitting["session"])
 
     res = client.get("/grading/queue", headers=examiner_headers)
@@ -241,10 +260,56 @@ def test_queue_shows_the_essay_and_hides_the_settled_mcq(client, db_session, mar
     items = res.json()["items"]
 
     assert len(items) == 1
-    assert items[0]["question_id"] == marked_sitting["essay"].id
-    # The key is visible to the examiner; this is the marking screen.
-    assert items[0]["model_answer"]
-    assert items[0]["key_concepts"]
+    assert items[0]["session_id"] == marked_sitting["session"].id
+    assert items[0]["pending_answers"] == 1
+    assert items[0]["total_answers"] == 2
+
+    answers = _paper_answers(client, examiner_headers, marked_sitting["session"].id)
+    assert {answer["question_id"] for answer in answers} == {
+        marked_sitting["mcq"].id,
+        marked_sitting["essay"].id,
+    }
+    essay = next(answer for answer in answers if answer["question_id"] == marked_sitting["essay"].id)
+    assert essay["model_answer"]
+    assert essay["key_concepts"]
+
+
+def test_paper_review_includes_proctoring_flags(client, db_session, marked_sitting, examiner_headers):
+    session = marked_sitting["session"]
+    db_session.add(
+        models.ProctorEvent(
+            session_id=session.id,
+            event_type=models.ProctorEventType.multiple_faces,
+            severity=models.Severity.high,
+            detail="2 faces detected in frame.",
+            suspicion_delta=25,
+        )
+    )
+    session.suspicion_score = 25
+    db_session.commit()
+    finalise_session(db_session, session)
+
+    response = client.get(
+        f"/grading/sessions/{session.id}/answers", headers=examiner_headers
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["proctor_events"][0]["event_type"] == "multiple_faces"
+    assert "2 faces" in response.json()["proctor_events"][0]["detail"]
+
+
+def test_student_dashboard_keeps_attempted_paper_as_submitted(
+    client, db_session, marked_sitting, student_headers
+):
+    finalise_session(db_session, marked_sitting["session"])
+
+    response = client.get("/dashboard/student", headers=student_headers)
+
+    assert response.status_code == 200, response.text
+    card = next(
+        item for item in response.json() if item["exam_id"] == marked_sitting["exam"].id
+    )
+    assert card["state"] == "submitted"
 
 
 def test_a_student_cannot_open_the_grading_queue(client, seed_users, student_headers):
@@ -254,7 +319,7 @@ def test_a_student_cannot_open_the_grading_queue(client, seed_users, student_hea
 
 def test_examiner_override_sets_the_final_mark(client, db_session, marked_sitting, examiner_headers):
     finalise_session(db_session, marked_sitting["session"])
-    answer_id = client.get("/grading/queue", headers=examiner_headers).json()["items"][0]["answer_id"]
+    answer_id = _subjective_answer_id(client, examiner_headers, marked_sitting)
 
     res = client.put(
         f"/grading/answers/{answer_id}",
@@ -271,13 +336,25 @@ def test_examiner_override_sets_the_final_mark(client, db_session, marked_sittin
 
 def test_a_mark_cannot_exceed_what_the_question_is_worth(client, db_session, marked_sitting, examiner_headers):
     finalise_session(db_session, marked_sitting["session"])
-    answer_id = client.get("/grading/queue", headers=examiner_headers).json()["items"][0]["answer_id"]
+    answer_id = _subjective_answer_id(client, examiner_headers, marked_sitting)
 
     res = client.put(
         f"/grading/answers/{answer_id}", json={"final_score": 99.0}, headers=examiner_headers
     )
     assert res.status_code == 422
     assert "exceeds" in res.json()["detail"]
+
+
+def test_a_mark_must_use_half_mark_steps(client, db_session, marked_sitting, examiner_headers):
+    finalise_session(db_session, marked_sitting["session"])
+    answer_id = _subjective_answer_id(client, examiner_headers, marked_sitting)
+
+    res = client.put(
+        f"/grading/answers/{answer_id}", json={"final_score": 6.25}, headers=examiner_headers
+    )
+
+    assert res.status_code == 422
+    assert "0.5" in res.text
 
 
 def test_publication_is_refused_while_an_answer_is_unmarked(client, db_session, marked_sitting, examiner_headers):
@@ -296,7 +373,7 @@ def test_publication_is_refused_while_an_answer_is_unmarked(client, db_session, 
 
 def test_publication_succeeds_once_everything_is_marked(client, db_session, marked_sitting, examiner_headers):
     finalise_session(db_session, marked_sitting["session"])
-    answer_id = client.get("/grading/queue", headers=examiner_headers).json()["items"][0]["answer_id"]
+    answer_id = _subjective_answer_id(client, examiner_headers, marked_sitting)
     client.put(f"/grading/answers/{answer_id}", json={"final_score": 6.0}, headers=examiner_headers)
 
     res = client.post(
@@ -345,7 +422,7 @@ def test_bulk_accept_skips_what_the_model_was_unsure_about(client, db_session, m
 
 def test_marks_cannot_be_changed_on_a_published_result(client, db_session, marked_sitting, examiner_headers):
     finalise_session(db_session, marked_sitting["session"])
-    answer_id = client.get("/grading/queue", headers=examiner_headers).json()["items"][0]["answer_id"]
+    answer_id = _subjective_answer_id(client, examiner_headers, marked_sitting)
     client.put(f"/grading/answers/{answer_id}", json={"final_score": 6.0}, headers=examiner_headers)
     client.post(f"/grading/results/{marked_sitting['session'].id}/publish", headers=examiner_headers)
 

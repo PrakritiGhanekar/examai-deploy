@@ -260,7 +260,7 @@ def _card_state(
             result = session.result
             if result is not None and result.is_published:
                 return "published"
-            return "under_review" if (result and result.pending_review_count) else "submitted"
+            return "submitted"
 
     if exam.scheduled_start and exam.scheduled_start > now:
         return "scheduled"

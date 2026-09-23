@@ -7,7 +7,15 @@ short quizzes, single-topic drills - keep the unconstrained behaviour, which is
 why turning the rule on globally was not the design.
 """
 
-from app.schemas import STANDARD_PAPER_SIZE, STANDARD_TYPE_MIX
+import pytest
+
+from app.models import QuestionType
+from app.schemas import (
+    STANDARD_PAPER_PRESETS,
+    STANDARD_PAPER_SIZE,
+    STANDARD_TYPE_MIX,
+    validate_standard_paper,
+)
 
 SUBJECT = "Computer Science"
 
@@ -33,9 +41,15 @@ def make_question(client, headers, question_type, index):
         "question_type": question_type,
         "difficulty": "easy",
         "prompt": f"{question_type} question {index}",
-        "max_marks": 1,
+        "max_marks": {
+            "mcq": 1,
+            "multi_select": 2,
+            "short_answer": 2,
+            "long_answer": 4,
+            "image_upload": 4,
+        }[question_type],
     }
-    if question_type == "mcq":
+    if question_type in ("mcq", "multi_select"):
         payload["options"] = [
             {"text": "right", "is_correct": True},
             {"text": "wrong", "is_correct": False},
@@ -47,12 +61,22 @@ def make_question(client, headers, question_type, index):
     return res.json()["id"]
 
 
-def make_bank(client, headers, mcq=12, short_answer=5, long_answer=3):
+def make_bank(
+    client, headers, mcq=None, multi_select=None, short_answer=None,
+    long_answer=None, image_upload=None,
+):
+    mcq = STANDARD_RULES["question_type"]["mcq"] if mcq is None else mcq
+    multi_select = STANDARD_RULES["question_type"]["multi_select"] if multi_select is None else multi_select
+    short_answer = STANDARD_RULES["question_type"]["short_answer"] if short_answer is None else short_answer
+    long_answer = STANDARD_RULES["question_type"]["long_answer"] if long_answer is None else long_answer
+    image_upload = STANDARD_RULES["question_type"]["image_upload"] if image_upload is None else image_upload
     ids = []
     for question_type, count in (
         ("mcq", mcq),
+        ("multi_select", multi_select),
         ("short_answer", short_answer),
         ("long_answer", long_answer),
+        ("image_upload", image_upload),
     ):
         ids += [make_question(client, headers, question_type, i) for i in range(count)]
     return ids
@@ -88,7 +112,7 @@ def test_a_non_standard_exam_is_still_held_to_the_platform_minimum(client, admin
     """
     exam = make_exam(client, admin_headers).json()
     attach(client, admin_headers, exam["id"],
-           make_bank(client, admin_headers, mcq=1, short_answer=0, long_answer=0))
+           make_bank(client, admin_headers, mcq=1, multi_select=0, short_answer=0, long_answer=0, image_upload=0))
 
     res = client.post(f"/exams/{exam['id']}/publish", headers=admin_headers)
 
@@ -104,7 +128,7 @@ def test_a_non_standard_exam_of_twenty_publishes_without_the_type_mix(client, ad
     """
     exam = make_exam(client, admin_headers).json()
     attach(client, admin_headers, exam["id"],
-           make_bank(client, admin_headers, mcq=20, short_answer=0, long_answer=0))
+           make_bank(client, admin_headers, mcq=20, multi_select=0, short_answer=0, long_answer=0, image_upload=0))
 
     res = client.post(f"/exams/{exam['id']}/publish", headers=admin_headers)
 
@@ -124,6 +148,30 @@ def test_standard_rules_totalling_twenty_are_accepted(client, admin_headers):
     )
     assert res.status_code == 201, res.text
     assert res.json()["standard_paper"] is True
+
+
+@pytest.mark.parametrize("total_marks", [20, 40, 60, 100])
+def test_each_total_has_its_own_standard_question_split(client, admin_headers, total_marks):
+    mix = STANDARD_PAPER_PRESETS[total_marks]
+    res = make_exam(
+        client,
+        admin_headers,
+        total_marks=total_marks,
+        standard_paper=True,
+        randomize_questions=True,
+        selection_rules={"question_type": {kind.value: count for kind, count in mix.items()}},
+    )
+    assert res.status_code == 201, res.text
+
+
+def test_interchangeable_types_share_their_quota():
+    counts = dict(STANDARD_PAPER_PRESETS[40])
+    counts[QuestionType.multi_select] += counts[QuestionType.short_answer]
+    counts[QuestionType.short_answer] = 0
+    counts[QuestionType.image_upload] += counts[QuestionType.long_answer]
+    counts[QuestionType.long_answer] = 0
+
+    validate_standard_paper(counts, 40)
 
 
 def test_rules_totalling_fewer_than_twenty_are_rejected(client, admin_headers):
@@ -178,7 +226,7 @@ def test_standard_rules_may_also_pin_difficulty_if_the_totals_agree(client, admi
         standard_paper=True,
         randomize_questions=True,
         selection_rules={
-            "difficulty": {"easy": 8, "medium": 8, "hard": 4},
+            "difficulty": {"easy": 4, "medium": 4, "hard": STANDARD_PAPER_SIZE - 8},
             "question_type": STANDARD_RULES["question_type"],
         },
     )
@@ -251,26 +299,32 @@ def test_publishing_a_conforming_fixed_paper_succeeds(client, admin_headers):
 
 def test_publishing_nineteen_questions_is_refused(client, admin_headers):
     exam = make_exam(client, admin_headers, standard_paper=True).json()
-    attach(client, admin_headers, exam["id"], make_bank(client, admin_headers, mcq=11))
+    attach(client, admin_headers, exam["id"], make_bank(
+        client, admin_headers,
+        mcq=STANDARD_RULES["question_type"]["mcq"] - 1,
+    ))
 
     res = client.post(f"/exams/{exam['id']}/publish", headers=admin_headers)
     assert res.status_code == 409
-    assert "19 question(s), not 20" in res.json()["detail"]
+    assert f"{STANDARD_PAPER_SIZE - 1} question(s), not {STANDARD_PAPER_SIZE}" in res.json()["detail"]
 
 
 def test_publishing_twenty_one_questions_is_refused(client, admin_headers):
     exam = make_exam(client, admin_headers, standard_paper=True).json()
-    attach(client, admin_headers, exam["id"], make_bank(client, admin_headers, mcq=13))
+    attach(client, admin_headers, exam["id"], make_bank(
+        client, admin_headers,
+        mcq=STANDARD_RULES["question_type"]["mcq"] + 1,
+    ))
 
     res = client.post(f"/exams/{exam['id']}/publish", headers=admin_headers)
     assert res.status_code == 409
-    assert "21 question(s), not 20" in res.json()["detail"]
+    assert f"{STANDARD_PAPER_SIZE + 1} question(s), not {STANDARD_PAPER_SIZE}" in res.json()["detail"]
 
 
 def test_publishing_twenty_questions_of_one_type_is_refused(client, admin_headers):
     exam = make_exam(client, admin_headers, standard_paper=True).json()
     attach(client, admin_headers, exam["id"],
-           make_bank(client, admin_headers, mcq=20, short_answer=0, long_answer=0))
+           make_bank(client, admin_headers, mcq=20, multi_select=0, short_answer=0, long_answer=0, image_upload=0))
 
     res = client.post(f"/exams/{exam['id']}/publish", headers=admin_headers)
     assert res.status_code == 409
@@ -281,14 +335,17 @@ def test_publishing_twenty_questions_of_one_type_is_refused(client, admin_header
 def test_a_refused_publish_changes_nothing(client, admin_headers):
     """Explicitly refused, never silently truncated or padded to fit."""
     exam = make_exam(client, admin_headers, standard_paper=True).json()
-    attach(client, admin_headers, exam["id"], make_bank(client, admin_headers, mcq=11))
+    attach(client, admin_headers, exam["id"], make_bank(
+        client, admin_headers,
+        mcq=STANDARD_RULES["question_type"]["mcq"] - 1,
+    ))
 
     assert client.post(f"/exams/{exam['id']}/publish", headers=admin_headers).status_code == 409
 
     after = client.get(f"/exams/{exam['id']}", headers=admin_headers).json()
     assert after["is_published"] is False
     attached = client.get(f"/exams/{exam['id']}/questions", headers=admin_headers).json()
-    assert len(attached) == 19
+    assert len(attached) == STANDARD_PAPER_SIZE - 1
 
 
 def test_publishing_a_randomised_standard_paper_succeeds(client, admin_headers):
@@ -307,8 +364,8 @@ def test_publishing_a_randomised_standard_paper_succeeds(client, admin_headers):
 def test_the_error_names_both_problems_at_once(client, admin_headers):
     exam = make_exam(client, admin_headers, standard_paper=True).json()
     attach(client, admin_headers, exam["id"],
-           make_bank(client, admin_headers, mcq=5, short_answer=0, long_answer=0))
+           make_bank(client, admin_headers, mcq=5, multi_select=0, short_answer=0, long_answer=0, image_upload=0))
 
     detail = client.post(f"/exams/{exam['id']}/publish", headers=admin_headers).json()["detail"]
-    assert "5 question(s), not 20" in detail
+    assert f"5 question(s), not {STANDARD_PAPER_SIZE}" in detail
     assert "short_answer" in detail and "long_answer" in detail

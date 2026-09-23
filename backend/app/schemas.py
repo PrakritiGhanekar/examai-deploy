@@ -1,7 +1,7 @@
 from datetime import datetime
-from typing import Dict, List, Optional
+from typing import Dict, List, Literal, Optional
 
-from pydantic import BaseModel, EmailStr, Field, model_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 
 from .models import (
     Difficulty,
@@ -30,6 +30,7 @@ class UserOut(BaseModel):
     email: str
     name: str
     role: Role
+    is_active: bool = True
 
     class Config:
         from_attributes = True
@@ -187,50 +188,98 @@ def validate_exam_window(start, end, duration_minutes) -> None:
 
 # Every exam must carry at least this many questions before it can be
 # published. It is a floor on all exams, distinct from the standard-paper
-# shape below, which is an opt-in rule for exactly STANDARD_PAPER_SIZE
-# questions in a fixed type mix. The two numbers happen to coincide today;
-# they are separate constants because they answer different questions —
-# "is this paper long enough to publish" and "is this the house standard
-# paper" — and one may move without the other.
+# shape below, whose exact size depends on the selected total. They are
+# separate rules because they answer different questions —
+# "is this free-form paper long enough to publish" and "does this standard
+# paper match its selected blueprint" — and one may move without the other.
 MINIMUM_PUBLISHED_PAPER_SIZE = 20
 
-# The platform's standard exam shape, stated once so both the create-time and
-# the publish-time checks quote the same numbers.
-STANDARD_PAPER_SIZE = 20
-STANDARD_TYPE_MIX: Dict[QuestionType, int] = {
-    QuestionType.mcq: 12,
-    QuestionType.short_answer: 5,
-    QuestionType.long_answer: 3,
+# Examiners choose the grading scale; arbitrary paper totals are deliberately
+# not accepted so dashboards, result percentages and moderation stay
+# comparable across exams.
+PaperTotal = Literal[20, 40, 60, 100]
+
+# Standard papers cover all five supported question types, with each type
+# carrying 20% of the paper. MCQs carry 1 mark, multi-select and short-answer
+# questions 2 marks, and long-answer and image-upload questions 4 marks.
+STANDARD_PAPER_PRESETS: Dict[int, Dict[QuestionType, int]] = {
+    20: {QuestionType.mcq: 4, QuestionType.multi_select: 2, QuestionType.short_answer: 2, QuestionType.long_answer: 1, QuestionType.image_upload: 1},
+    40: {QuestionType.mcq: 8, QuestionType.multi_select: 4, QuestionType.short_answer: 4, QuestionType.long_answer: 2, QuestionType.image_upload: 2},
+    60: {QuestionType.mcq: 12, QuestionType.multi_select: 6, QuestionType.short_answer: 6, QuestionType.long_answer: 3, QuestionType.image_upload: 3},
+    100: {QuestionType.mcq: 20, QuestionType.multi_select: 10, QuestionType.short_answer: 10, QuestionType.long_answer: 5, QuestionType.image_upload: 5},
 }
+# Backwards-compatible names for callers that need the default 20-mark shape.
+STANDARD_TYPE_MIX = STANDARD_PAPER_PRESETS[20]
+STANDARD_PAPER_SIZE = sum(STANDARD_TYPE_MIX.values())
 
 
-def validate_standard_paper(counts_by_type: Dict[QuestionType, int]) -> None:
+def validate_standard_paper(
+    counts_by_type: Dict[QuestionType, int], total_marks: int = 20
+) -> None:
     """
-    Check a concrete paper against the standard shape: exactly
-    STANDARD_PAPER_SIZE questions, with at least one of each type in
-    STANDARD_TYPE_MIX.
+    Check a concrete paper against the exact standard size and type split.
 
     counts_by_type maps a question type to how many of it the paper holds.
     Raises ValueError naming every problem at once, so an examiner is not sent
     round the loop twice. Callers surface it as a 4xx — a paper that does not
     fit is refused outright and never truncated or padded to size.
     """
+    expected_mix = STANDARD_PAPER_PRESETS[total_marks]
+    expected_size = sum(expected_mix.values())
     total = sum(counts_by_type.values())
     problems = []
-    if total != STANDARD_PAPER_SIZE:
-        problems.append(f"it has {total} question(s), not {STANDARD_PAPER_SIZE}")
+    if total != expected_size:
+        problems.append(f"it has {total} question(s), not {expected_size}")
 
-    missing = [t.value for t in STANDARD_TYPE_MIX if counts_by_type.get(t, 0) < 1]
-    if missing:
-        problems.append(f"it contains no questions of type: {', '.join(missing)}")
+    mcq_target = expected_mix[QuestionType.mcq]
+    two_mark_target = (
+        expected_mix[QuestionType.multi_select] + expected_mix[QuestionType.short_answer]
+    )
+    four_mark_target = (
+        expected_mix[QuestionType.long_answer] + expected_mix[QuestionType.image_upload]
+    )
+    grouped_counts = [
+        ("mcq", counts_by_type.get(QuestionType.mcq, 0), mcq_target),
+        (
+            "multi_select + short_answer",
+            counts_by_type.get(QuestionType.multi_select, 0)
+            + counts_by_type.get(QuestionType.short_answer, 0),
+            two_mark_target,
+        ),
+        (
+            "long_answer + image_upload",
+            counts_by_type.get(QuestionType.long_answer, 0)
+            + counts_by_type.get(QuestionType.image_upload, 0),
+            four_mark_target,
+        ),
+    ]
+    wrong_counts = [
+        f"{label} is {actual}, not {target}"
+        for label, actual, target in grouped_counts
+        if actual != target
+    ]
+    extra_types = [
+        t.value
+        for t, count in counts_by_type.items()
+        if t not in expected_mix and count > 0
+    ]
+    if wrong_counts:
+        problems.append("its type split is wrong (" + "; ".join(wrong_counts) + ")")
+    if extra_types:
+        problems.append(
+            f"it includes unsupported standard-paper types: {', '.join(extra_types)}"
+        )
 
     if problems:
-        expected = ", ".join(f"{count} {t.value}" for t, count in STANDARD_TYPE_MIX.items())
+        expected = (
+            f"{mcq_target} mcq; {two_mark_target} multi_select/short_answer; "
+            f"{four_mark_target} long_answer/image_upload"
+        )
         raise ValueError(
             "This exam is marked as a standard paper, but "
             + "; and ".join(problems)
-            + f". A standard paper is exactly {STANDARD_PAPER_SIZE} questions mixing all three "
-            f"types (the reference mix is {expected}). Adjust the questions — the paper is "
+            + f". A {total_marks}-mark standard paper is exactly {expected_size} questions in this split: "
+            f"{expected}. Adjust the questions — the paper is "
             "never truncated or padded to fit."
         )
 
@@ -274,7 +323,9 @@ class SelectionRules(BaseModel):
         return sum((self.question_type or {}).values())
 
 
-def validate_standard_selection_rules(rules: Optional["SelectionRules"]) -> None:
+def validate_standard_selection_rules(
+    rules: Optional["SelectionRules"], total_marks: int = 20
+) -> None:
     """
     A standard paper drawn at random must say how many of each type it wants,
     or there is no way to know the mix will hold. Skipped entirely when the
@@ -286,16 +337,16 @@ def validate_standard_selection_rules(rules: Optional["SelectionRules"]) -> None
     if not rules.question_type:
         raise ValueError(
             "A standard paper needs selection_rules.question_type, naming how many of each "
-            f"type to draw (the reference mix is "
-            f"{', '.join(f'{c} {t.value}' for t, c in STANDARD_TYPE_MIX.items())})."
+            "type to draw, including MCQs and the two interchangeable type groups."
         )
-    validate_standard_paper(dict(rules.question_type))
+    validate_standard_paper(dict(rules.question_type), total_marks)
 
 
 class ExamCreate(BaseModel):
     title: str = Field(min_length=1)
     subject: str = Field(min_length=1)
     duration_minutes: int = Field(gt=0)
+    total_marks: PaperTotal = 20
     scheduled_start: Optional[datetime] = None
     scheduled_end: Optional[datetime] = None
 
@@ -321,7 +372,7 @@ class ExamCreate(BaseModel):
                 "randomize_questions requires selection_rules — there is nothing to randomize from."
             )
         if self.standard_paper:
-            validate_standard_selection_rules(self.selection_rules)
+            validate_standard_selection_rules(self.selection_rules, self.total_marks)
         return self
 
 
@@ -329,6 +380,7 @@ class ExamUpdate(BaseModel):
     title: Optional[str] = Field(default=None, min_length=1)
     subject: Optional[str] = Field(default=None, min_length=1)
     duration_minutes: Optional[int] = Field(default=None, gt=0)
+    total_marks: Optional[PaperTotal] = None
     scheduled_start: Optional[datetime] = None
     scheduled_end: Optional[datetime] = None
 
@@ -352,6 +404,7 @@ class ExamOut(BaseModel):
     title: str
     subject: str
     duration_minutes: int
+    total_marks: PaperTotal
     scheduled_start: Optional[datetime]
     scheduled_end: Optional[datetime]
     selection_rules: Optional[SelectionRules]
@@ -385,7 +438,7 @@ class PaginatedExams(BaseModel):
 class ExamQuestionIn(BaseModel):
     question_id: int
     order_index: int = Field(default=0, ge=0)
-    marks_override: Optional[float] = Field(default=None, gt=0)
+    marks_override: Optional[float] = Field(default=None, gt=0, multiple_of=0.5)
 
 
 class ExamQuestionsSet(BaseModel):
@@ -583,6 +636,7 @@ class StudentPaperOut(BaseModel):
     title: str
     subject: str
     duration_minutes: int
+    total_marks: PaperTotal
     status: SessionStatus
     started_at: Optional[datetime]
     server_time: datetime
@@ -766,12 +820,32 @@ class AnswerReviewOut(BaseModel):
     suspicion_score: int = 0
 
 
-class PaginatedReviewQueue(BaseModel):
+class SessionReviewQueueItem(BaseModel):
+    session_id: int
+    student_id: int
+    student_name: str
+    exam_id: int
+    exam_title: str
+    suspicion_score: int
+    pending_answers: int
+    total_answers: int
+    submitted_at: Optional[datetime]
+
+class PaginatedSessionQueue(BaseModel):
     total: int
     page: int
     page_size: int
-    items: List[AnswerReviewOut]
+    items: List[SessionReviewQueueItem]
 
+class SessionAnswersOut(BaseModel):
+    session_id: int
+    student_id: int
+    student_name: str
+    exam_title: str
+    suspicion_score: int
+    submitted_at: Optional[datetime]
+    proctor_events: List[ProctorEventOut]
+    answers: List[AnswerReviewOut]
 
 class GradeOverrideIn(BaseModel):
     """
@@ -784,6 +858,13 @@ class GradeOverrideIn(BaseModel):
 
     final_score: float = Field(ge=0)
     examiner_comment: Optional[str] = Field(default=None, max_length=2000)
+
+    @field_validator("final_score")
+    @classmethod
+    def score_uses_half_mark_steps(cls, value: float) -> float:
+        if abs(value * 2 - round(value * 2)) > 1e-9:
+            raise ValueError("Marks must be whole numbers or multiples of 0.5.")
+        return value
 
 
 class BulkAcceptIn(BaseModel):
@@ -845,6 +926,63 @@ class ExaminerOverviewOut(BaseModel):
     awaiting_publication: int
     papers_marked_today: int
     mean_score_percent: Optional[float]
+
+
+class AdminOverviewOut(BaseModel):
+    """Platform-wide figures shown on the administrator overview."""
+
+    total_users: int
+    students: int
+    examiners: int
+    admins: int
+    total_exams: int
+    published_exams: int
+    draft_exams: int
+    live_sessions: int
+    submitted_sessions: int
+    flagged_sessions: int
+    pending_reviews: int
+    unused_invites: int
+
+
+class AdminUserOut(BaseModel):
+    """One account row with lightweight activity totals."""
+
+    id: int
+    name: str
+    email: str
+    role: Role
+    is_active: bool
+    created_at: datetime
+    sessions_count: int = 0
+    exams_created: int = 0
+    answers_graded: int = 0
+
+
+class PaginatedAdminUsers(BaseModel):
+    total: int
+    limit: int
+    offset: int
+    items: List[AdminUserOut]
+
+
+class AdminUserStatusUpdate(BaseModel):
+    is_active: bool
+
+
+class AdminSessionOut(BaseModel):
+    """A recent sitting, including the student and paper an admin needs."""
+
+    session_id: int
+    student_id: int
+    student_name: str
+    exam_id: int
+    exam_title: str
+    status: SessionStatus
+    suspicion_score: int
+    auto_submitted: bool
+    started_at: Optional[datetime]
+    submitted_at: Optional[datetime]
 
 
 class ExamSummaryOut(BaseModel):
