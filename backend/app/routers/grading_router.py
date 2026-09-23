@@ -109,15 +109,31 @@ def get_review_queue(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
 ):
+    # Aggregate answer counts before loading the ORM session and its related
+    # student/exam. PostgreSQL requires every selected column in an aggregate
+    # query to be grouped; eager-loading those relationships in the old query
+    # added their columns to SELECT and made the production query invalid.
+    pending_count = func.sum(
+        case((models.Answer.grading_status.in_(OPEN_STATUSES), 1), else_=0)
+    )
+    answer_counts = db.query(
+        models.Answer.session_id.label("session_id"),
+        func.count(models.Answer.id).label("total_answers"),
+        pending_count.label("pending_answers"),
+    ).group_by(models.Answer.session_id)
+
+    if not include_reviewed:
+        answer_counts = answer_counts.having(pending_count > 0)
+
+    answer_counts = answer_counts.subquery()
+
     query = (
         db.query(
             models.ExamSession,
-            func.count(models.Answer.id).label("total_answers"),
-            func.sum(
-                case((models.Answer.grading_status.in_(OPEN_STATUSES), 1), else_=0)
-            ).label("pending_answers"),
+            answer_counts.c.total_answers,
+            answer_counts.c.pending_answers,
         )
-        .join(models.Answer, models.Answer.session_id == models.ExamSession.id)
+        .join(answer_counts, answer_counts.c.session_id == models.ExamSession.id)
         .options(
             joinedload(models.ExamSession.student),
             joinedload(models.ExamSession.exam),
@@ -127,13 +143,7 @@ def get_review_queue(
                 (models.SessionStatus.submitted, models.SessionStatus.terminated)
             )
         )
-        .group_by(models.ExamSession.id)
     )
-
-    if not include_reviewed:
-        query = query.having(
-            func.sum(case((models.Answer.grading_status.in_(OPEN_STATUSES), 1), else_=0)) > 0
-        )
 
     if exam_id is not None:
         query = query.filter(models.ExamSession.exam_id == exam_id)
