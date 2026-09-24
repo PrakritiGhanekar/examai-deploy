@@ -107,6 +107,17 @@ const TABS = [
   { key: "queue", label: "Grading queue", icon: ClipboardList },
 ];
 
+const EMPTY_OVERVIEW_METRICS = {
+  pending_reviews: 0,
+  awaiting_publication: 0,
+  live_sessions: 0,
+  active_exams: 0,
+  students_enrolled: 0,
+  flagged_sessions: 0,
+  papers_marked_today: 0,
+  mean_score_percent: 0,
+};
+
 function formatWindow(startIso, endIso) {
   if (!startIso) return "Not scheduled";
   const start = new Date(startIso);
@@ -748,7 +759,9 @@ export default function ExaminerWorkspace({
   // True only until the first successful load. A refresh after marking must
   // not replace the page with a spinner: that unmounts the tab the examiner is
   // working in and silently discards its filter and selection.
-  const firstLoad = loading && !overview.data && !queue.data;
+  const firstLoad =
+    loading &&
+    [overview.data, queue.data, results.data, exams.data].some((value) => value === null);
 
     // -------------------------------------------------------------------------
     // RENDER MAIN OR SESSION VIEW
@@ -879,7 +892,7 @@ export default function ExaminerWorkspace({
           <>
             {tab === "overview" && (
               <OverviewTab
-                metrics={overview.data}
+                metrics={overview.data ?? EMPTY_OVERVIEW_METRICS}
                 distribution={data?.distribution ?? null}
                 flagged={flaggedRows}
                 results={resultItems}
