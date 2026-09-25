@@ -4,8 +4,8 @@ const API_BASE_URL = (process.env.API_BASE_URL || "http://localhost:8000").repla
  * Stream backend uploads through the same origin as the Next app.
  *
  * FastAPI stores /uploads/... paths, which work locally because both services
- * share a host. In production the UI is on Vercel and the files are on Render;
- * this bridge keeps stored database URLs portable between both environments.
+ * share a host. When the UI and API use different hosts, this bridge keeps
+ * stored database URLs portable without exposing the backend hostname.
  */
 export async function GET(request, context) {
   const { path } = await context.params;

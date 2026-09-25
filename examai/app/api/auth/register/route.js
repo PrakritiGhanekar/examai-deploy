@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { useSecureCookies } from "@/lib/cookieSecurity";
 
 const API_BASE_URL = process.env.API_BASE_URL || "http://localhost:8000";
 
@@ -37,7 +38,7 @@ export async function POST(request) {
   const response = NextResponse.json({ user: data.user });
   response.cookies.set("examai_token", data.access_token, {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure: useSecureCookies,
     sameSite: "lax",
     path: "/",
     maxAge: 60 * 60,

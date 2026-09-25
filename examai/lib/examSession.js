@@ -1,4 +1,5 @@
 import { cookies } from "next/headers";
+import { useSecureCookies } from "@/lib/cookieSecurity";
 
 const API_BASE_URL = process.env.API_BASE_URL || "http://localhost:8000";
 
@@ -11,7 +12,7 @@ export const EXAM_ID_COOKIE = "examai_exam_id";
 
 export const examCookieOptions = {
   httpOnly: true,
-  secure: process.env.NODE_ENV === "production",
+  secure: useSecureCookies,
   sameSite: "lax",
   path: "/",
   maxAge: 60 * 60 * 4,

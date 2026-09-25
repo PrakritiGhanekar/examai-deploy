@@ -9,7 +9,43 @@ builds papers and marks them, and a **student** who sits them.
 
 ---
 
-## Quickstart
+## Quickstart with Docker
+
+This starts PostgreSQL, FastAPI, and Next.js together. Docker Desktop is the
+only prerequisite; Python and Node do not need to be installed separately.
+
+```powershell
+cd backend
+Copy-Item .env.example .env
+docker compose up --build
+```
+
+On macOS or Linux, use `cp .env.example .env` instead. Wait until all three
+services report healthy, then open <http://localhost:3000>. The first start
+applies every database migration, creates the demo accounts, and seeds the
+question bank. PostgreSQL rows and uploaded handwritten answers survive normal
+container rebuilds in named Docker volumes.
+
+| Role     | Email                | Password      |
+| -------- | -------------------- | ------------- |
+| Admin    | `admin@examai.io`    | `admin123`    |
+| Examiner | `examiner@examai.io` | `examiner123` |
+| Student  | `student@examai.io`  | `student123`  |
+
+Useful commands, run inside `backend/`:
+
+```powershell
+docker compose ps                 # service and health status
+docker compose logs -f api web    # application logs
+docker compose down               # stop without deleting data
+docker compose down --volumes     # full local reset; deletes DB and uploads
+```
+
+The final command is intentionally destructive. Change `JWT_SECRET_KEY` and
+the PostgreSQL password in `backend/.env` before exposing this stack beyond
+your own machine.
+
+### Manual development setup
 
 ```bash
 git clone https://github.com/dhruvh6/examai.git
@@ -26,13 +62,7 @@ cd backend && .venv/bin/python -m uvicorn app.main:app --reload --port 8000
 cd examai  && npm run dev
 ```
 
-Open <http://localhost:3000>.
-
-| Role     | Email                | Password      |
-| -------- | -------------------- | ------------- |
-| Admin    | `admin@examai.io`    | `admin123`    |
-| Examiner | `examiner@examai.io` | `examiner123` |
-| Student  | `student@examai.io`  | `student123`  |
+Open <http://localhost:3000> and use the demo accounts listed above.
 
 `./setup.sh --reset` rebuilds the database from scratch. Without it, setup
 leaves an existing question bank alone, because the usual reason to run it
@@ -137,26 +167,30 @@ Everything has a working default; copy `backend/.env.example` to
 | `OCR_ENGINE`               | `stub` locally              | Docker defaults to local `tesseract` OCR             |
 | `EXAMAI_DISABLE_SCHEDULER` | unset                       | `1` stops the auto-submit jobs                        |
 | `API_BASE_URL` (frontend)  | `http://localhost:8000`     | where the Next server proxies to                      |
+| `NEXT_PUBLIC_WS_BASE`      | current browser origin      | public FastAPI WebSocket address for proctor signals  |
+| `COOKIE_SECURE`            | `true` in production        | Docker local sets `false`; leave unset on Vercel      |
+| `EXAMAI_STRICT_CONFIG`     | `0`                         | validates signing key, DB, OCR, and AI settings       |
 
-### Persistent answer images on Render
+### Persistent answer images on a hosted FastAPI service
 
 PostgreSQL stores the answer metadata, but uploaded handwriting is deliberately
-kept out of the database. A Render service therefore needs a persistent disk:
+kept out of the database. Any hosted FastAPI container therefore needs durable
+file storage:
 
-1. Add a disk to the FastAPI service and mount it at `/var/lib/examai/uploads`.
+1. Add a persistent volume and mount it at `/var/lib/examai/uploads`.
 2. Set `EXAMAI_UPLOAD_DIR=/var/lib/examai/uploads` on that service.
 3. Redeploy. The startup process creates the `answers` and `thumbs` folders.
 
-Without that disk, uploads live on Render's ephemeral filesystem and can be
-lost on a deploy or instance replacement. The frontend streams `/uploads/...`
-through its same-origin `/api/media/...` route, so no public backend hostname
-is stored in the database.
+Without durable storage, uploads can be lost on a deploy or container
+replacement. Docker Compose already supplies the required `uploads` volume.
+The frontend streams `/uploads/...` through its same-origin `/api/media/...`
+route, so no public backend hostname is stored in the database.
 
-For production AI suggestions on Render, set `LLM_GRADER=openai`,
+For production AI suggestions, set `LLM_GRADER=openai`,
 `LLM_GRADER_MODEL=gpt-4o`, and add `OPENAI_API_KEY` as a secret environment
-variable. The examiner still owns every final mark: provider errors leave the
-answer in the manual queue, and the Docker image performs handwritten OCR
-locally with Tesseract.
+variable on the FastAPI host. The examiner still owns every final mark:
+provider errors leave the answer in the manual queue, and the Docker image
+performs handwritten OCR locally with Tesseract.
 
 ---
 
