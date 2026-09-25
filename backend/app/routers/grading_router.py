@@ -49,6 +49,21 @@ def _exam_question(db: Session, exam_id: int, question_id: int) -> Optional[mode
     )
 
 
+def _requires_manual_review(answer: models.Answer) -> bool:
+    session = answer.session
+    exam = session.exam
+    return bool(
+        answer.question.question_type == models.QuestionType.image_upload
+        or answer.review_reason in (
+            models.ReviewReason.handwritten,
+            models.ReviewReason.ocr_failed,
+            models.ReviewReason.low_confidence,
+            models.ReviewReason.flagged_session,
+        )
+        or (exam and session.suspicion_score >= (exam.review_suspicion_threshold or 100))
+    )
+
+
 def _to_review(db: Session, answer: models.Answer) -> schemas.AnswerReviewOut:
     session = answer.session
     exam = session.exam
@@ -74,6 +89,8 @@ def _to_review(db: Session, answer: models.Answer) -> schemas.AnswerReviewOut:
         word_count=answer.word_count,
         image_answer_url=answer.image_answer_url,
         image_thumbnail_url=answer.image_thumbnail_url,
+        image_annotations=list(answer.image_annotations or []),
+        image_annotation_notes=list(answer.image_annotation_notes or []),
         ocr_text=answer.ocr_text,
         ocr_confidence=answer.ocr_confidence,
         ocr_engine=answer.ocr_engine,
@@ -92,6 +109,7 @@ def _to_review(db: Session, answer: models.Answer) -> schemas.AnswerReviewOut:
         final_score=answer.final_score,
         examiner_comment=answer.examiner_comment,
         score_was_overridden=answer.score_was_overridden,
+        requires_manual_review=_requires_manual_review(answer),
         suspicion_score=session.suspicion_score or 0,
     )
 
@@ -304,6 +322,44 @@ def set_final_score(
     return _to_review(db, answer)
 
 
+@router.put(
+    "/answers/{answer_id}/annotations",
+    response_model=schemas.ImageAnnotationsOut,
+)
+def save_image_annotations(
+    answer_id: int,
+    payload: schemas.ImageAnnotationsIn,
+    db: Session = Depends(get_db),
+):
+    answer = (
+        db.query(models.Answer)
+        .options(joinedload(models.Answer.session).joinedload(models.ExamSession.result))
+        .filter(models.Answer.id == answer_id)
+        .first()
+    )
+    if answer is None:
+        raise HTTPException(status_code=404, detail="Answer not found.")
+    if not answer.image_answer_url:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="This answer has no uploaded image to annotate.",
+        )
+    if answer.session.result is not None and answer.session.result.is_published:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This result is published. Unpublish it before changing annotations.",
+        )
+
+    answer.image_annotations = [stroke.model_dump() for stroke in payload.strokes]
+    answer.image_annotation_notes = [note.model_dump() for note in payload.notes]
+    db.commit()
+    return schemas.ImageAnnotationsOut(
+        answer_id=answer.id,
+        strokes=payload.strokes,
+        notes=payload.notes,
+    )
+
+
 @router.post("/bulk-accept", response_model=schemas.BulkAcceptOut)
 def bulk_accept_ai_scores(
     payload: schemas.BulkAcceptIn,
@@ -320,7 +376,11 @@ def bulk_accept_ai_scores(
     """
     answers = (
         db.query(models.Answer)
-        .options(joinedload(models.Answer.session))
+        .options(
+            joinedload(models.Answer.question),
+            joinedload(models.Answer.session).joinedload(models.ExamSession.exam),
+            joinedload(models.Answer.session).joinedload(models.ExamSession.result),
+        )
         .filter(
             models.Answer.id.in_(payload.answer_ids),
             models.Answer.grading_status == models.GradingStatus.ai_suggested,
@@ -330,9 +390,13 @@ def bulk_accept_ai_scores(
 
     accepted = 0
     skipped: List[int] = []
+    manual_review: List[int] = []
     touched_sessions = set()
 
     for answer in answers:
+        if _requires_manual_review(answer):
+            manual_review.append(answer.id)
+            continue
         if answer.ai_score is None:
             skipped.append(answer.id)
             continue
@@ -361,7 +425,11 @@ def bulk_accept_ai_scores(
     for session in touched_sessions:
         recompute_totals(db, session)
 
-    return schemas.BulkAcceptOut(accepted=accepted, skipped_low_confidence=skipped)
+    return schemas.BulkAcceptOut(
+        accepted=accepted,
+        skipped_low_confidence=skipped,
+        skipped_manual_review=manual_review,
+    )
 
 
 @router.post("/sessions/{session_id}/regrade", response_model=schemas.ResultOut)

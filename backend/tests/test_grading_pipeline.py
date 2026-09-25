@@ -7,10 +7,13 @@ half-marked paper, accept a suggestion the model flagged as uncertain, let a
 score exceed what the question is worth.
 """
 
+import json
+
+import httpx
 import pytest
 
 from app import models
-from app.llm_grading import HeuristicGrader, grade_session_subjective
+from app.llm_grading import HeuristicGrader, OpenAIGrader, grade_session_subjective
 from app.submission import finalise_session
 from tests.conftest import auth_headers
 
@@ -116,6 +119,50 @@ def test_a_grader_cannot_award_more_than_the_question_is_worth():
     clamped = GradeSuggestion(score=12.0, justification="", confidence=2.0).clamped(8.0)
     assert clamped.score == 8.0
     assert clamped.confidence == 1.0
+
+
+def test_openai_grader_requests_strict_structured_output_without_storage():
+    def respond(request):
+        payload = json.loads(request.content)
+        assert request.url.path == "/v1/responses"
+        assert payload["store"] is False
+        assert payload["text"]["format"]["type"] == "json_schema"
+        assert payload["text"]["format"]["strict"] is True
+        assert payload["text"]["format"]["schema"]["additionalProperties"] is False
+        return httpx.Response(
+            200,
+            json={
+                "output": [{
+                    "type": "message",
+                    "content": [{
+                        "type": "output_text",
+                        "text": json.dumps({
+                            "score": 3.5,
+                            "justification": "The central idea is correct.",
+                            "concepts_matched": ["SYN"],
+                            "concepts_missed": ["ACK"],
+                            "confidence": 0.82,
+                        }),
+                    }],
+                }],
+            },
+        )
+
+    client = httpx.Client(
+        transport=httpx.MockTransport(respond),
+        base_url="https://api.openai.com",
+    )
+    suggestion = OpenAIGrader(api_key="test-key", http_client=client).grade(
+        prompt="Explain the handshake.",
+        model_answer="SYN, SYN-ACK, ACK.",
+        key_concepts=["SYN", "ACK"],
+        student_answer="The client sends SYN.",
+        max_marks=4.0,
+    )
+
+    assert suggestion.score == 3.5
+    assert suggestion.confidence == 0.82
+    assert suggestion.model_name == "gpt-4o"
 
 
 def test_grading_sets_a_suggestion_not_a_mark(db_session, marked_sitting):
@@ -418,6 +465,86 @@ def test_bulk_accept_skips_what_the_model_was_unsure_about(client, db_session, m
     assert essay_answer.id in body["skipped_low_confidence"]
     db_session.refresh(essay_answer)
     assert essay_answer.final_score is None
+
+
+def test_bulk_accept_never_approves_a_proctor_flagged_paper(
+    client, db_session, marked_sitting, examiner_headers
+):
+    from app.scoring import score_session
+
+    score_session(db_session, marked_sitting["session"])
+    essay_answer = (
+        db_session.query(models.Answer)
+        .filter(models.Answer.question_id == marked_sitting["essay"].id)
+        .first()
+    )
+    essay_answer.ai_score = 5.0
+    essay_answer.ai_confidence = 0.95
+    essay_answer.grading_status = models.GradingStatus.ai_suggested
+    marked_sitting["session"].suspicion_score = marked_sitting["exam"].review_suspicion_threshold
+    db_session.commit()
+
+    res = client.post(
+        "/grading/bulk-accept",
+        json={"answer_ids": [essay_answer.id], "min_confidence": 0.55},
+        headers=examiner_headers,
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["accepted"] == 0
+    assert essay_answer.id in res.json()["skipped_manual_review"]
+    db_session.refresh(essay_answer)
+    assert essay_answer.final_score is None
+
+
+def test_examiner_can_save_normalised_image_annotations(
+    client, db_session, marked_sitting, examiner_headers
+):
+    finalise_session(db_session, marked_sitting["session"])
+    answer_id = _subjective_answer_id(client, examiner_headers, marked_sitting)
+    answer = db_session.query(models.Answer).filter(models.Answer.id == answer_id).first()
+    answer.image_answer_url = "/uploads/answers/review-test.png"
+    db_session.commit()
+
+    strokes = [{
+        "color": "#C50F1F",
+        "width": 3,
+        "points": [{"x": 0.1, "y": 0.2}, {"x": 0.4, "y": 0.5}],
+    }]
+    notes = [{"x": 0.25, "y": 0.35, "text": "Explain this step.", "color": "#C50F1F"}]
+    saved = client.put(
+        f"/grading/answers/{answer_id}/annotations",
+        json={"strokes": strokes, "notes": notes},
+        headers=examiner_headers,
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["strokes"] == strokes
+    assert saved.json()["notes"] == notes
+
+    review = client.get(f"/grading/answers/{answer_id}", headers=examiner_headers)
+    assert review.status_code == 200, review.text
+    assert review.json()["image_annotations"] == strokes
+    assert review.json()["image_annotation_notes"] == notes
+
+
+def test_annotation_points_must_stay_on_the_image(
+    client, db_session, marked_sitting, examiner_headers
+):
+    finalise_session(db_session, marked_sitting["session"])
+    answer_id = _subjective_answer_id(client, examiner_headers, marked_sitting)
+    answer = db_session.query(models.Answer).filter(models.Answer.id == answer_id).first()
+    answer.image_answer_url = "/uploads/answers/review-test.png"
+    db_session.commit()
+
+    rejected = client.put(
+        f"/grading/answers/{answer_id}/annotations",
+        json={"strokes": [{
+            "points": [{"x": -0.1, "y": 0.2}, {"x": 0.4, "y": 0.5}],
+            "color": "#C50F1F",
+            "width": 3,
+        }]},
+        headers=examiner_headers,
+    )
+    assert rejected.status_code == 422
 
 
 def test_marks_cannot_be_changed_on_a_published_result(client, db_session, marked_sitting, examiner_headers):

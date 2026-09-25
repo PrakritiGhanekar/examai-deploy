@@ -108,6 +108,10 @@ def test_a_published_result_returns_the_marked_paper(
     body = res.json()
 
     assert body["total_score"] == 5.0  # 2 objective + 3 the examiner gave
+    assert body["score_percent"] == 83.3
+    assert body["percentile_rank"] == 100.0
+    assert body["cohort_average_percent"] == 83.3
+    assert body["cohort_size"] == 1
     assert len(body["answers"]) == 2
 
     essay = next(a for a in body["answers"] if a["question_type"] == "short_answer")
@@ -116,6 +120,55 @@ def test_a_published_result_returns_the_marked_paper(
     # The key is released only now, and only because the paper is over.
     mcq = next(a for a in body["answers"] if a["question_type"] == "mcq")
     assert mcq["correct_option_ids"]
+
+
+def test_comparison_uses_only_published_results_from_the_same_exam(
+    client, db_session, published_sitting, student_headers, examiner_headers
+):
+    client.post(
+        f"/grading/results/{published_sitting['session'].id}/publish", headers=examiner_headers
+    )
+
+    other = models.User(
+        email="cohort@test.io",
+        name="Cohort Student",
+        role=models.Role.student,
+        hashed_password=hash_password("cohort123"),
+    )
+    db_session.add(other)
+    db_session.commit()
+    db_session.refresh(other)
+
+    peer_session = models.ExamSession(
+        exam_id=published_sitting["exam"].id,
+        student_id=other.id,
+        status=models.SessionStatus.submitted,
+    )
+    db_session.add(peer_session)
+    db_session.commit()
+    db_session.refresh(peer_session)
+    db_session.add(
+        models.Result(
+            session_id=peer_session.id,
+            total_score=6.0,
+            max_possible_score=6.0,
+            objective_score=2.0,
+            subjective_score=4.0,
+            pending_review_count=0,
+            is_published=True,
+        )
+    )
+    db_session.commit()
+
+    res = client.get(
+        f"/dashboard/student/results/{published_sitting['exam'].id}", headers=student_headers
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+
+    assert body["cohort_size"] == 2
+    assert body["percentile_rank"] == 50.0
+    assert body["cohort_average_percent"] == 91.7
 
 
 def test_the_ai_suggestion_never_reaches_the_candidate(

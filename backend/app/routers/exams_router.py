@@ -849,6 +849,8 @@ def save_answers(
         answer.selected_option_ids = item.selected_option_ids
         answer.text_answer = item.text_answer
         answer.image_answer_url = item.image_answer_url
+        if item.is_flagged is not None:
+            answer.is_flagged = item.is_flagged
 
     db.commit()
 

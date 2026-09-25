@@ -321,10 +321,22 @@ class Answer(Base):
     text_answer = Column(Text, nullable=True)            # for short/long answer
     image_answer_url = Column(String, nullable=True)     # for image_upload
 
+    # Candidate-controlled review marker. It belongs to the sitting rather
+    # than the reusable question, and must survive a refresh even when the
+    # question has not been answered yet.
+    is_flagged = Column(Boolean, default=False, server_default=text("false"), nullable=False)
+
     # Generated server-side on upload. The full image can be several megabytes
     # and the review queue shows dozens at once, so the grid loads thumbnails
     # and only the opened answer fetches the original.
     image_thumbnail_url = Column(String, nullable=True)
+
+    # Examiner freehand strokes over a handwritten answer. Points are stored
+    # normalised (0..1), so annotations stay aligned at any display size.
+    image_annotations = Column(JSON, nullable=True)
+    # Text notes use the same normalised coordinate system and are stored
+    # separately so older freehand annotation rows remain valid.
+    image_annotation_notes = Column(JSON, nullable=True)
 
     # Word count of text_answer at save time, stored rather than recomputed so
     # the examiner sees the count the limit was actually enforced against.

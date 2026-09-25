@@ -418,6 +418,36 @@ def student_result_feedback(
 
     from ..scoring import marks_for
 
+    cohort_results = (
+        db.query(models.Result)
+        .join(models.ExamSession, models.ExamSession.id == models.Result.session_id)
+        .filter(
+            models.ExamSession.exam_id == exam_id,
+            models.Result.is_published.is_(True),
+            models.Result.max_possible_score.isnot(None),
+            models.Result.max_possible_score > 0,
+        )
+        .all()
+    )
+    cohort_percentages = [
+        float(item.total_score or 0.0) * 100.0 / float(item.max_possible_score)
+        for item in cohort_results
+    ]
+    score_percent = (
+        float(result.total_score or 0.0) * 100.0 / float(result.max_possible_score)
+        if result.max_possible_score
+        else 0.0
+    )
+    cohort_size = len(cohort_percentages)
+    percentile_rank = (
+        100.0 * sum(value <= score_percent + 1e-9 for value in cohort_percentages) / cohort_size
+        if cohort_size
+        else 0.0
+    )
+    cohort_average = (
+        sum(cohort_percentages) / cohort_size if cohort_size else score_percent
+    )
+
     rows = []
     for exam_question in exam_questions:
         question = exam_question.question
@@ -432,6 +462,7 @@ def student_result_feedback(
                 selected_option_ids=answer.selected_option_ids if answer else None,
                 text_answer=answer.text_answer if answer else None,
                 image_answer_url=answer.image_answer_url if answer else None,
+                image_annotation_notes=list(answer.image_annotation_notes or []) if answer else [],
                 options=[
                     schemas.StudentOptionOut(id=o.id, text=o.text) for o in question.options
                 ],
@@ -451,5 +482,9 @@ def student_result_feedback(
         objective_score=result.objective_score,
         subjective_score=result.subjective_score,
         negative_marks_deducted=result.negative_marks_deducted,
+        score_percent=round(score_percent, 1),
+        percentile_rank=round(percentile_rank, 1),
+        cohort_average_percent=round(cohort_average, 1),
+        cohort_size=cohort_size,
         answers=rows,
     )

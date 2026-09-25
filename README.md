@@ -112,7 +112,7 @@ backend/
     routers/                 exams, attempt, proctoring, grading, dashboards
     seed_question_bank.py    the 240-question bank
   alembic/versions/          migrations — the schema's source of truth
-  tests/                     365 tests
+  tests/                     367 tests
 
 examai/
   app/                       routes; /api/* proxies the backend
@@ -131,10 +131,32 @@ Everything has a working default; copy `backend/.env.example` to
 | -------------------------- | --------------------------- | ---------------------------------------------------- |
 | `JWT_SECRET_KEY`           | a known dev string          | signs login and exam tokens — **change it**           |
 | `DATABASE_URL`             | `sqlite:///./examai.db`     | PostgreSQL works; the suite runs against both         |
-| `LLM_GRADER`               | `heuristic`                 | `openai` sends answers to OpenAI                      |
-| `OCR_ENGINE`               | `stub`                      | `tesseract` local, `google_vision` hosted             |
+| `LLM_GRADER`               | `heuristic`                 | `openai` uses strict structured grading suggestions  |
+| `LLM_GRADER_MODEL`         | `gpt-4o`                    | model used when `LLM_GRADER=openai`                  |
+| `OPENAI_API_KEY`           | unset                       | required only for the OpenAI grader                  |
+| `OCR_ENGINE`               | `stub` locally              | Docker defaults to local `tesseract` OCR             |
 | `EXAMAI_DISABLE_SCHEDULER` | unset                       | `1` stops the auto-submit jobs                        |
 | `API_BASE_URL` (frontend)  | `http://localhost:8000`     | where the Next server proxies to                      |
+
+### Persistent answer images on Render
+
+PostgreSQL stores the answer metadata, but uploaded handwriting is deliberately
+kept out of the database. A Render service therefore needs a persistent disk:
+
+1. Add a disk to the FastAPI service and mount it at `/var/lib/examai/uploads`.
+2. Set `EXAMAI_UPLOAD_DIR=/var/lib/examai/uploads` on that service.
+3. Redeploy. The startup process creates the `answers` and `thumbs` folders.
+
+Without that disk, uploads live on Render's ephemeral filesystem and can be
+lost on a deploy or instance replacement. The frontend streams `/uploads/...`
+through its same-origin `/api/media/...` route, so no public backend hostname
+is stored in the database.
+
+For production AI suggestions on Render, set `LLM_GRADER=openai`,
+`LLM_GRADER_MODEL=gpt-4o`, and add `OPENAI_API_KEY` as a secret environment
+variable. The examiner still owns every final mark: provider errors leave the
+answer in the manual queue, and the Docker image performs handwritten OCR
+locally with Tesseract.
 
 ---
 
@@ -144,7 +166,7 @@ Everything has a working default; copy `backend/.env.example` to
 cd backend && .venv/bin/python -m pytest -q
 ```
 
-365 tests, about three and a half minutes on SQLite. To run the same suite
+367 tests, about three and a half minutes on SQLite. To run the same suite
 against PostgreSQL — which is what catches dialect divergence:
 
 ```bash

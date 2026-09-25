@@ -28,20 +28,24 @@ import {
   Send,
   ShieldAlert,
   ShieldCheck,
+  Trash2,
   Upload,
   Users,
   WifiOff,
   X,
 } from "lucide-react";
 
-import { errorDetail } from "../../lib/api";
+import { errorDetail, uploadAssetUrl } from "../../lib/api";
 import { PROCTOR_STATUS } from "../../lib/mockData";
 import { COLORS, STATUS, formatClock } from "../../lib/theme";
 import { useProctorSession } from "../../lib/proctoring/useProctorSession";
 import { Badge, Button } from "../ui/primitives";
 
-/** Under this many seconds the clock turns red and stops being ignorable. */
+/** Two-stage countdown: amber gives notice, red means immediate action. */
+const WARNING_SECONDS = 600;
 const URGENT_SECONDS = 300;
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const ACCEPTED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 // ---------------------------------------------------------------------------
 // Compact camera strip — always visible on small screens (mobile / tablet).
@@ -221,7 +225,22 @@ function WebcamMonitor({ videoRef, status, demo }) {
 // Question rendering
 // ---------------------------------------------------------------------------
 
-function QuestionBody({ question, answer, onAnswer, onUpload, uploading, fileInputRef }) {
+function QuestionBody({
+  question,
+  answer,
+  onAnswer,
+  onSelectImage,
+  onUpload,
+  onCancelImage,
+  onRemoveImage,
+  pendingImage,
+  uploading,
+  uploadProgress,
+  removingImage,
+  fileInputRef,
+  cameraInputRef,
+}) {
+  const [dragging, setDragging] = useState(false);
   const words = (answer?.text_answer || "").trim().split(/\s+/).filter(Boolean).length;
   const overLimit = question.word_limit && words > question.word_limit;
 
@@ -266,11 +285,26 @@ function QuestionBody({ question, answer, onAnswer, onUpload, uploading, fileInp
   }
 
   if (question.question_type === "image_upload") {
-    const uploaded = answer?.image_thumbnail_url || answer?.image_answer_url;
+    const uploaded = uploadAssetUrl(answer?.image_thumbnail_url || answer?.image_answer_url);
+    const preview = pendingImage?.previewUrl || uploaded;
     return (
       <div
-        className="flex flex-col items-center justify-center rounded-lg border-2 border-dashed px-4 py-10 text-center"
-        style={{ borderColor: uploaded ? STATUS.good.border : COLORS.borderStrong, backgroundColor: uploaded ? STATUS.good.bg : "#FAFAFA" }}
+        className="flex flex-col items-center justify-center rounded-lg border-2 border-dashed px-4 py-5 text-center transition-colors"
+        style={{
+          borderColor: dragging ? COLORS.accent : preview ? STATUS.good.border : COLORS.borderStrong,
+          backgroundColor: dragging ? COLORS.accentSoft : preview ? STATUS.good.bg : "#FAFAFA",
+        }}
+        onDragEnter={(event) => { event.preventDefault(); setDragging(true); }}
+        onDragOver={(event) => { event.preventDefault(); setDragging(true); }}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) setDragging(false);
+        }}
+        onDrop={(event) => {
+          event.preventDefault();
+          setDragging(false);
+          const file = event.dataTransfer.files?.[0];
+          if (file) onSelectImage?.(file);
+        }}
       >
         <input
           ref={fileInputRef}
@@ -279,43 +313,87 @@ function QuestionBody({ question, answer, onAnswer, onUpload, uploading, fileInp
           className="hidden"
           onChange={(event) => {
             const file = event.target.files?.[0];
-            if (file) onUpload?.(file);
+            if (file) onSelectImage?.(file);
             event.target.value = "";
           }}
         />
-        {uploaded ? (
+        <input
+          ref={cameraInputRef}
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          capture="environment"
+          className="hidden"
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            if (file) onSelectImage?.(file);
+            event.target.value = "";
+          }}
+        />
+        {preview ? (
           <>
-            <CheckCircle2 className="h-7 w-7" style={{ color: STATUS.good.text }} aria-hidden="true" />
-            <p className="mt-2 text-xs font-medium">Your working has been uploaded</p>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={preview}
+              alt={pendingImage ? "Selected handwritten answer preview" : "Uploaded handwritten answer"}
+              className="max-h-72 max-w-full rounded border bg-white object-contain shadow-sm"
+              style={{ borderColor: COLORS.border }}
+            />
+            <p className="mt-2 text-xs font-medium">
+              {pendingImage ? "Check the image before uploading" : "Your working has been uploaded"}
+            </p>
             <p className="mt-0.5 text-[11px]" style={{ color: COLORS.inkMuted }}>
-              {uploaded.split("/").pop()}
+              {pendingImage
+                ? `${pendingImage.file.name} · ${(pendingImage.file.size / 1024 / 1024).toFixed(1)} MB`
+                : answer.image_answer_url?.split("/").pop()}
             </p>
           </>
         ) : (
           <>
             <ImageIcon className="h-7 w-7" style={{ color: COLORS.inkFaint }} aria-hidden="true" />
-            <p className="mt-2 text-xs font-medium">Photograph your working and upload it</p>
+            <p className="mt-2 text-xs font-medium">
+              {dragging ? "Drop the image here" : "Photograph your working or drag an image here"}
+            </p>
             <p className="mt-0.5 text-[11px]" style={{ color: COLORS.inkMuted }}>
               JPEG, PNG or WEBP · up to 8 MB
             </p>
           </>
         )}
-        <Button
-          variant="secondary"
-          className="mt-2.5"
-          disabled={uploading}
-          onClick={() => fileInputRef?.current?.click()}
-        >
-          {uploading ? (
+        {uploading && (
+          <div className="mt-3 w-full max-w-sm" aria-label={`Upload ${uploadProgress}% complete`}>
+            <div className="h-1.5 overflow-hidden rounded-full bg-white">
+              <div className="h-full rounded-full bg-[#6264A7] transition-[width]" style={{ width: `${uploadProgress}%` }} />
+            </div>
+            <p className="mt-1 text-[10px]" style={{ color: COLORS.inkMuted }}>Uploading… {uploadProgress}%</p>
+          </div>
+        )}
+        <div className="mt-3 flex flex-wrap justify-center gap-2">
+          {pendingImage ? (
             <>
-              <Loader2 className="h-3.5 w-3.5 animate-spin" /> Uploading…
+              <Button variant="primary" disabled={uploading} onClick={() => onUpload?.(pendingImage.file)}>
+                {uploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+                {uploading ? "Uploading…" : uploaded ? "Upload replacement" : "Upload answer"}
+              </Button>
+              <Button variant="secondary" disabled={uploading} onClick={onCancelImage}>
+                <X className="h-3.5 w-3.5" /> Cancel selection
+              </Button>
             </>
           ) : (
             <>
-              <Upload className="h-3.5 w-3.5" /> {uploaded ? "Replace image" : "Choose an image"}
+              <Button variant="secondary" disabled={uploading || removingImage} onClick={() => fileInputRef?.current?.click()}>
+                <Upload className="h-3.5 w-3.5" /> {uploaded ? "Choose replacement" : "Choose image"}
+              </Button>
+              <Button variant="secondary" disabled={uploading || removingImage} onClick={() => cameraInputRef?.current?.click()}>
+                <Camera className="h-3.5 w-3.5" /> Use camera
+              </Button>
+              {uploaded && (
+                <Button variant="secondary" disabled={removingImage} onClick={onRemoveImage}>
+                  {removingImage ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                  {removingImage ? "Removing…" : "Remove"}
+                </Button>
+              )}
             </>
           )}
-        </Button>
+        </div>
       </div>
     );
   }
@@ -364,10 +442,19 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
   const [confirming, setConfirming] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [uploadingQuestionId, setUploadingQuestionId] = useState(null);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [removingImage, setRemovingImage] = useState(false);
+  const [removingQuestionId, setRemovingQuestionId] = useState(null);
+  const [pendingImages, setPendingImages] = useState({});
   const [saveError, setSaveError] = useState(null);
   const [violationModal, setViolationModal] = useState(null); // { title, body }
   const [dismissedServerWarning, setDismissedServerWarning] = useState(null);
+  const [navigatorFilter, setNavigatorFilter] = useState("all");
   const fileInputRef = useRef(null);
+  const cameraInputRef = useRef(null);
+  const previewUrlsRef = useRef(new Set());
+  const lastRestrictionRef = useRef({ action: null, at: 0 });
 
   // Debounce handle per question, so typing an essay is one save a second
   // rather than one per keystroke.
@@ -485,7 +572,30 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
     [answers]
   );
 
+  const flagged = useMemo(
+    () => new Set(
+      Object.entries(answers)
+        .filter(([, answer]) => answer?.is_flagged)
+        .map(([id]) => Number(id))
+    ),
+    [answers]
+  );
+
+  const navigatorQuestions = useMemo(
+    () => paper?.questions
+      ?.map((item, position) => ({ item, position }))
+      .filter(({ item }) => {
+        if (navigatorFilter === "answered") return answered.has(item.id);
+        if (navigatorFilter === "unanswered") return !answered.has(item.id);
+        if (navigatorFilter === "flagged") return flagged.has(item.id);
+        return true;
+      }) ?? [],
+    [paper, navigatorFilter, answered, flagged]
+  );
+
   const urgent = seconds <= URGENT_SECONDS;
+  const clockWarning = !urgent && seconds <= WARNING_SECONDS;
+  const clockTone = urgent ? STATUS.critical : clockWarning ? STATUS.warning : null;
   const displayedWarning = violationModal || (
     liveStatus.message && liveStatus.message !== dismissedServerWarning
       ? { type: "server", title: "Proctoring warning", body: liveStatus.message }
@@ -547,34 +657,223 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
     }
   };
 
-  const uploadImage = async (file) => {
-    if (!file || demo) return;
-    setUploading(true);
-    try {
-      const form = new FormData();
-      form.append("file", file);
-      const res = await fetch(`/api/exams/${examId}/answers/${question.id}/image`, {
-        method: "POST",
-        body: form,
+  const toggleQuestionFlag = () => {
+    const questionId = question.id;
+    const isFlagged = !Boolean(answers[questionId]?.is_flagged);
+    setAnswers((current) => ({
+      ...current,
+      [questionId]: {
+        ...(current[questionId] || { question_id: questionId }),
+        is_flagged: isFlagged,
+      },
+    }));
+
+    if (demo) return;
+    persist(questionId, { is_flagged: isFlagged });
+  };
+
+  useEffect(() => () => {
+    previewUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    previewUrlsRef.current.clear();
+  }, []);
+
+  const selectImage = (file) => {
+    if (!file) return;
+    if (!ACCEPTED_IMAGE_TYPES.has(file.type)) {
+      setSaveError("Choose a JPEG, PNG, or WEBP image.");
+      return;
+    }
+    if (file.size > MAX_IMAGE_BYTES) {
+      setSaveError(`That image is ${(file.size / 1024 / 1024).toFixed(1)} MB. The limit is 8 MB.`);
+      return;
+    }
+
+    const questionId = question.id;
+    const previewUrl = URL.createObjectURL(file);
+    const validator = new Image();
+    validator.onload = () => {
+      const previous = pendingImages[questionId]?.previewUrl;
+      if (previous) {
+        URL.revokeObjectURL(previous);
+        previewUrlsRef.current.delete(previous);
+      }
+      previewUrlsRef.current.add(previewUrl);
+      setPendingImages((current) => ({ ...current, [questionId]: { file, previewUrl } }));
+      setSaveError(null);
+    };
+    validator.onerror = () => {
+      URL.revokeObjectURL(previewUrl);
+      setSaveError("That file could not be opened as an image. Choose another file.");
+    };
+    validator.src = previewUrl;
+  };
+
+  const cancelPendingImage = (questionId) => {
+    setPendingImages((current) => {
+      const selected = current[questionId];
+      if (selected?.previewUrl) {
+        URL.revokeObjectURL(selected.previewUrl);
+        previewUrlsRef.current.delete(selected.previewUrl);
+      }
+      const next = { ...current };
+      delete next[questionId];
+      return next;
+    });
+  };
+
+  // The browser cannot make a web exam cheat-proof, but it can block the
+  // common clipboard/context-menu paths and leave an auditable event. Text
+  // selection remains available inside answer controls for accessibility and
+  // editing, while the question content itself is not selectable.
+  useEffect(() => {
+    if (!paper) return undefined;
+
+    const report = (action) => {
+      const now = Date.now();
+      const previous = lastRestrictionRef.current;
+      if (previous.action === action && now - previous.at < 1200) return;
+      lastRestrictionRef.current = { action, at: now };
+
+      setViolationModal({
+        type: "restricted_action",
+        title: "Action blocked during the exam",
+        body: `${action} is disabled while the examination is in progress. This attempt has been recorded for the examiner.`,
       });
-      const out = await res.json();
-      if (!res.ok) {
-        setSaveError(errorDetail(out, "That image could not be uploaded."));
+
+      if (!demo) {
+        fetch(`/api/exams/${examId}/proctor-event`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            event_type: "other",
+            severity: "low",
+            detail: `Blocked exam action: ${action}.`,
+            signal_data: { action, source: "exam_restrictions" },
+          }),
+        }).catch(() => {});
+      }
+    };
+
+    const block = (action) => (event) => {
+      event.preventDefault();
+      report(action);
+    };
+    const blockSelection = (event) => {
+      const tag = event.target?.tagName?.toLowerCase();
+      if (["input", "textarea", "select"].includes(tag)) return;
+      event.preventDefault();
+      report("Text selection");
+    };
+
+    const handlers = {
+      contextmenu: block("Right-click"),
+      copy: block("Copy"),
+      cut: block("Cut"),
+      paste: block("Paste"),
+      selectstart: blockSelection,
+    };
+    Object.entries(handlers).forEach(([name, handler]) => document.addEventListener(name, handler));
+    return () => Object.entries(handlers).forEach(([name, handler]) => document.removeEventListener(name, handler));
+  }, [paper, demo, examId]);
+
+  const uploadImage = (questionId, file) => {
+    if (!file) return;
+    if (demo) {
+      const selected = pendingImages[questionId];
+      setAnswers((current) => ({
+        ...current,
+        [questionId]: {
+          ...(current[questionId] || { question_id: questionId }),
+          image_answer_url: selected?.previewUrl || null,
+          image_thumbnail_url: null,
+        },
+      }));
+      setPendingImages((current) => {
+        const next = { ...current };
+        delete next[questionId];
+        return next;
+      });
+      return;
+    }
+
+    setUploading(true);
+    setUploadingQuestionId(questionId);
+    setUploadProgress(0);
+    const form = new FormData();
+    form.append("file", file);
+    const request = new XMLHttpRequest();
+    request.open("POST", `/api/exams/${examId}/answers/${questionId}/image`);
+    request.responseType = "json";
+    request.upload.onprogress = (event) => {
+      if (event.lengthComputable) setUploadProgress(Math.round((event.loaded / event.total) * 100));
+    };
+    request.onload = () => {
+      const out = request.response || {};
+      if (request.status < 200 || request.status >= 300) {
+        setSaveError(errorDetail(out, "That image could not be uploaded. Your previous upload is unchanged."));
+      } else {
+        setAnswers((current) => ({
+          ...current,
+          [questionId]: {
+            ...(current[questionId] || { question_id: questionId }),
+            image_answer_url: out.image_answer_url,
+            image_thumbnail_url: out.image_thumbnail_url,
+          },
+        }));
+        if (typeof out.seconds_remaining === "number") setSeconds(out.seconds_remaining);
+        cancelPendingImage(questionId);
+        setSaveError(null);
+      }
+      setUploading(false);
+      setUploadingQuestionId(null);
+      setUploadProgress(0);
+    };
+    request.onerror = () => {
+      setSaveError("Could not reach the server. The image is not saved.");
+      setUploading(false);
+      setUploadingQuestionId(null);
+      setUploadProgress(0);
+    };
+    request.send(form);
+  };
+
+  const removeImage = async (questionId) => {
+    if (demo) {
+      setAnswers((current) => ({
+        ...current,
+        [questionId]: {
+          ...(current[questionId] || { question_id: questionId }),
+          image_answer_url: null,
+          image_thumbnail_url: null,
+        },
+      }));
+      return;
+    }
+
+    setRemovingImage(true);
+    setRemovingQuestionId(questionId);
+    try {
+      const response = await fetch(`/api/exams/${examId}/answers/${questionId}/image`, { method: "DELETE" });
+      const out = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setSaveError(errorDetail(out, "That image could not be removed."));
         return;
       }
       setAnswers((current) => ({
         ...current,
-        [question.id]: {
-          ...(current[question.id] || { question_id: question.id }),
-          image_answer_url: out.image_answer_url,
-          image_thumbnail_url: out.image_thumbnail_url,
+        [questionId]: {
+          ...(current[questionId] || { question_id: questionId }),
+          image_answer_url: null,
+          image_thumbnail_url: null,
         },
       }));
+      if (typeof out.seconds_remaining === "number") setSeconds(out.seconds_remaining);
       setSaveError(null);
     } catch {
-      setSaveError("Could not reach the server. The image is not saved.");
+      setSaveError("Could not reach the server. The uploaded image was not removed.");
     } finally {
-      setUploading(false);
+      setRemovingImage(false);
+      setRemovingQuestionId(null);
     }
   };
 
@@ -664,14 +963,14 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
             <div
               className="flex items-center gap-1.5 rounded border px-2.5 py-1"
               style={{
-                borderColor: urgent ? STATUS.critical.border : COLORS.borderStrong,
-                backgroundColor: urgent ? STATUS.critical.bg : "#FFFFFF",
+                borderColor: clockTone?.border || COLORS.borderStrong,
+                backgroundColor: clockTone?.bg || "#FFFFFF",
               }}
             >
-              <Clock className="h-3.5 w-3.5" style={{ color: urgent ? STATUS.critical.text : COLORS.inkMuted }} aria-hidden="true" />
+              <Clock className="h-3.5 w-3.5" style={{ color: clockTone?.text || COLORS.inkMuted }} aria-hidden="true" />
               <span
                 className="text-sm font-semibold tabular-nums"
-                style={{ color: urgent ? STATUS.critical.text : COLORS.ink }}
+                style={{ color: clockTone?.text || COLORS.ink }}
               >
                 {formatClock(seconds)}
               </span>
@@ -704,6 +1003,55 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
 
       {/* The always-visible camera strip for smaller screens (hidden on lg where the sidebar takes over) */}
       <CameraStrip status={liveStatus} demo={demo} />
+
+      {/* Compact question navigation for phones and tablets. */}
+      <div className="border-b bg-white px-3 py-2 lg:hidden" style={{ borderColor: COLORS.border }}>
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <label className="text-[10px] font-medium" style={{ color: COLORS.inkMuted }} htmlFor="mobile-question-filter">
+            Question view
+          </label>
+          <select
+            id="mobile-question-filter"
+            value={navigatorFilter}
+            onChange={(event) => setNavigatorFilter(event.target.value)}
+            className="rounded border bg-white px-2 py-1 text-[10px]"
+            style={{ borderColor: COLORS.borderStrong }}
+          >
+            <option value="all">All ({paper.questions.length})</option>
+            <option value="answered">Answered ({answered.size})</option>
+            <option value="unanswered">Unanswered ({paper.questions.length - answered.size})</option>
+            <option value="flagged">Flagged ({flagged.size})</option>
+          </select>
+        </div>
+        <div className="flex gap-1.5 overflow-x-auto pb-1">
+          {navigatorQuestions.map(({ item: itemQuestion, position }) => {
+            const done = answered.has(itemQuestion.id);
+            const marked = flagged.has(itemQuestion.id);
+            const current = position === index;
+            return (
+              <button
+                key={itemQuestion.id}
+                type="button"
+                onClick={() => setIndex(position)}
+                className="flex h-8 min-w-8 items-center justify-center gap-0.5 rounded border text-[11px] font-medium"
+                style={{
+                  borderColor: current ? COLORS.accent : marked ? STATUS.warning.border : done ? STATUS.good.border : COLORS.borderStrong,
+                  backgroundColor: current ? COLORS.accent : marked ? STATUS.warning.bg : done ? STATUS.good.bg : "#FFFFFF",
+                  color: current ? "#FFFFFF" : marked ? STATUS.warning.text : done ? STATUS.good.text : COLORS.inkMuted,
+                }}
+                aria-label={`Question ${position + 1}${done ? ", answered" : ", not answered"}${marked ? ", flagged for review" : ""}`}
+                aria-current={current ? "step" : undefined}
+              >
+                <span>{position + 1}</span>
+                {marked && <Flag className="h-2.5 w-2.5" aria-hidden="true" />}
+              </button>
+            );
+          })}
+          {navigatorQuestions.length === 0 && (
+            <span className="text-[10px]" style={{ color: COLORS.inkFaint }}>No questions in this view.</span>
+          )}
+        </div>
+      </div>
 
       {/* Every live anomaly is deliberately centered so it cannot be missed. */}
       {displayedWarning && (
@@ -739,30 +1087,62 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
               <p className="mb-2 text-[11px] font-medium" style={{ color: COLORS.inkMuted }}>
                 Questions
               </p>
+              <div className="mb-2 grid grid-cols-2 gap-1">
+                {[
+                  ["all", "All", paper.questions.length],
+                  ["answered", "Answered", answered.size],
+                  ["unanswered", "Unanswered", paper.questions.length - answered.size],
+                  ["flagged", "Flagged", flagged.size],
+                ].map(([key, label, count]) => {
+                  const active = navigatorFilter === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setNavigatorFilter(key)}
+                      className="rounded border px-1.5 py-1 text-[9px] font-medium"
+                      style={{
+                        borderColor: active ? COLORS.accent : COLORS.border,
+                        backgroundColor: active ? COLORS.accentSoft : "#FFFFFF",
+                        color: active ? COLORS.accentDark : COLORS.inkMuted,
+                      }}
+                    >
+                      {label} {count}
+                    </button>
+                  );
+                })}
+              </div>
               <div className="grid grid-cols-5 gap-1.5">
-                {paper.questions.map((q, i) => {
+                {navigatorQuestions.map(({ item: q, position: i }) => {
                   const done = answered.has(q.id);
+                  const marked = flagged.has(q.id);
                   const current = i === index;
                   return (
                     <button
                       key={q.id}
                       onClick={() => setIndex(i)}
-                      className="flex h-7 items-center justify-center rounded border text-[11px] font-medium tabular-nums transition-colors"
+                      className="flex h-7 items-center justify-center gap-0.5 rounded border text-[11px] font-medium tabular-nums transition-colors"
                       style={{
-                        borderColor: current ? COLORS.accent : done ? STATUS.good.border : COLORS.borderStrong,
-                        backgroundColor: current ? COLORS.accent : done ? STATUS.good.bg : "#FFFFFF",
-                        color: current ? "#FFFFFF" : done ? STATUS.good.text : COLORS.inkMuted,
+                        borderColor: current ? COLORS.accent : marked ? STATUS.warning.border : done ? STATUS.good.border : COLORS.borderStrong,
+                        backgroundColor: current ? COLORS.accent : marked ? STATUS.warning.bg : done ? STATUS.good.bg : "#FFFFFF",
+                        color: current ? "#FFFFFF" : marked ? STATUS.warning.text : done ? STATUS.good.text : COLORS.inkMuted,
                       }}
-                      aria-label={`Question ${i + 1}${done ? ", answered" : ", not answered"}`}
+                      aria-label={`Question ${i + 1}${done ? ", answered" : ", not answered"}${marked ? ", flagged for review" : ""}`}
                       aria-current={current ? "step" : undefined}
                     >
-                      {i + 1}
+                      <span>{i + 1}</span>
+                      {marked && <Flag className="h-2.5 w-2.5" aria-hidden="true" />}
                     </button>
                   );
                 })}
               </div>
+              {navigatorQuestions.length === 0 && (
+                <p className="rounded bg-[#FAFAFA] px-2 py-2 text-center text-[10px]" style={{ color: COLORS.inkFaint }}>
+                  No questions in this view.
+                </p>
+              )}
               <p className="mt-2.5 text-[11px] tabular-nums" style={{ color: COLORS.inkMuted }}>
-                {answered.size} of {paper.questions.length} answered
+                {answered.size} answered · {flagged.size} flagged
               </p>
             </div>
 
@@ -795,9 +1175,20 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
                   )}
                 </div>
               </div>
-              {answered.has(question.id) && (
-                <Badge tone={{ ...STATUS.good, key: "good" }}>Answered</Badge>
-              )}
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                {answered.has(question.id) && (
+                  <Badge tone={{ ...STATUS.good, key: "good" }}>Answered</Badge>
+                )}
+                <Button
+                  variant="secondary"
+                  onClick={toggleQuestionFlag}
+                  className="px-2 py-1 text-[11px]"
+                  aria-pressed={flagged.has(question.id)}
+                >
+                  <Flag className="h-3.5 w-3.5" />
+                  {flagged.has(question.id) ? "Remove flag" : "Flag for review"}
+                </Button>
+              </div>
             </header>
 
             <div className="px-5 py-4">
@@ -812,7 +1203,7 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
               {question.image_url && (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
-                  src={question.image_url}
+                  src={uploadAssetUrl(question.image_url)}
                   alt="Figure accompanying this question"
                   className="mb-4 max-h-72 rounded border"
                   style={{ borderColor: COLORS.border }}
@@ -822,9 +1213,16 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
                 question={question}
                 answer={answers[question.id]}
                 onAnswer={recordAnswer}
-                onUpload={uploadImage}
-                uploading={uploading}
+                onSelectImage={selectImage}
+                onUpload={(file) => uploadImage(question.id, file)}
+                onCancelImage={() => cancelPendingImage(question.id)}
+                onRemoveImage={() => removeImage(question.id)}
+                pendingImage={pendingImages[question.id]}
+                uploading={uploading && uploadingQuestionId === question.id}
+                uploadProgress={uploadProgress}
+                removingImage={removingImage && removingQuestionId === question.id}
                 fileInputRef={fileInputRef}
+                cameraInputRef={cameraInputRef}
               />
             </div>
 

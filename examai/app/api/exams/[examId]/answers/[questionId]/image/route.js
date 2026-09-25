@@ -20,3 +20,8 @@ export async function POST(request, context) {
     body: Buffer.from(body),
   });
 }
+
+export async function DELETE(request, context) {
+  const { examId, questionId } = await context.params;
+  return proxyExam(examId, `/answers/${questionId}/image`, { method: "DELETE" });
+}

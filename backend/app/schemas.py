@@ -591,6 +591,8 @@ class AnswerIn(BaseModel):
     selected_option_ids: Optional[List[int]] = None
     text_answer: Optional[str] = None
     image_answer_url: Optional[str] = None
+    image_annotation_notes: List[ImageAnnotationNote] = []
+    is_flagged: Optional[bool] = None
 
 
 class AnswerSave(BaseModel):
@@ -617,6 +619,8 @@ class SavedAnswerOut(BaseModel):
     selected_option_ids: Optional[List[int]]
     text_answer: Optional[str]
     image_answer_url: Optional[str]
+    image_thumbnail_url: Optional[str] = None
+    is_flagged: bool = False
 
     class Config:
         from_attributes = True
@@ -666,6 +670,7 @@ class SingleAnswerSave(BaseModel):
 
     selected_option_ids: Optional[List[int]] = None
     text_answer: Optional[str] = None
+    is_flagged: Optional[bool] = None
 
 
 class SingleAnswerAck(BaseModel):
@@ -682,6 +687,7 @@ class SingleAnswerAck(BaseModel):
     seconds_remaining: int
     word_count: Optional[int] = None
     word_limit: Optional[int] = None
+    is_flagged: bool = False
 
 
 class ImageAnswerOut(BaseModel):
@@ -691,6 +697,12 @@ class ImageAnswerOut(BaseModel):
     width: int
     height: int
     byte_size: int
+    seconds_remaining: int
+
+
+class ImageAnswerDeleteOut(BaseModel):
+    question_id: int
+    removed: bool
     seconds_remaining: int
 
 
@@ -780,6 +792,35 @@ class ConceptBreakdownOut(BaseModel):
     missed: List[str] = []
 
 
+class AnnotationPoint(BaseModel):
+    x: float = Field(ge=0.0, le=1.0)
+    y: float = Field(ge=0.0, le=1.0)
+
+
+class ImageAnnotationStroke(BaseModel):
+    points: List[AnnotationPoint] = Field(min_length=2, max_length=2000)
+    color: str = Field(default="#C50F1F", pattern=r"^#[0-9A-Fa-f]{6}$")
+    width: float = Field(default=3.0, ge=1.0, le=12.0)
+
+
+class ImageAnnotationNote(BaseModel):
+    x: float = Field(ge=0.0, le=1.0)
+    y: float = Field(ge=0.0, le=1.0)
+    text: str = Field(min_length=1, max_length=300)
+    color: str = Field(default="#C50F1F", pattern=r"^#[0-9A-Fa-f]{6}$")
+
+
+class ImageAnnotationsIn(BaseModel):
+    strokes: List[ImageAnnotationStroke] = Field(default=[], max_length=100)
+    notes: List[ImageAnnotationNote] = Field(default=[], max_length=50)
+
+
+class ImageAnnotationsOut(BaseModel):
+    answer_id: int
+    strokes: List[ImageAnnotationStroke] = []
+    notes: List[ImageAnnotationNote] = []
+
+
 class AnswerReviewOut(BaseModel):
     """One answer as the grading drawer shows it, key and all."""
 
@@ -801,6 +842,8 @@ class AnswerReviewOut(BaseModel):
     word_count: Optional[int]
     image_answer_url: Optional[str]
     image_thumbnail_url: Optional[str]
+    image_annotations: List[ImageAnnotationStroke] = []
+    image_annotation_notes: List[ImageAnnotationNote] = []
     ocr_text: Optional[str]
     ocr_confidence: Optional[float]
     ocr_engine: Optional[str]
@@ -816,6 +859,7 @@ class AnswerReviewOut(BaseModel):
     final_score: Optional[float]
     examiner_comment: Optional[str]
     score_was_overridden: bool = False
+    requires_manual_review: bool = False
 
     suspicion_score: int = 0
 
@@ -883,6 +927,7 @@ class BulkAcceptIn(BaseModel):
 class BulkAcceptOut(BaseModel):
     accepted: int
     skipped_low_confidence: List[int] = []
+    skipped_manual_review: List[int] = []
 
 
 class ResultOut(BaseModel):
@@ -1083,4 +1128,8 @@ class StudentResultFeedbackOut(BaseModel):
     objective_score: Optional[float]
     subjective_score: Optional[float]
     negative_marks_deducted: float
+    score_percent: float
+    percentile_rank: float
+    cohort_average_percent: float
+    cohort_size: int
     answers: List[StudentAnswerFeedbackOut] = []

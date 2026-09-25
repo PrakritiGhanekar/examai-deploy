@@ -138,6 +138,52 @@ def test_one_answer_saves_on_its_own(client, admin_headers, student_headers):
     assert body["seconds_remaining"] > 0
 
 
+def test_review_flag_survives_reload_on_an_unanswered_question(
+    client, admin_headers, student_headers
+):
+    exam, question_ids, token, _ = _open_paper(client, admin_headers, student_headers)
+    question_id = question_ids[1]
+
+    saved = client.put(
+        f"/exams/{exam['id']}/answers/{question_id}",
+        json={"is_flagged": True},
+        headers=exam_auth(token),
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["is_flagged"] is True
+
+    reloaded = client.get(f"/exams/{exam['id']}/paper", headers=exam_auth(token))
+    assert reloaded.status_code == 200, reloaded.text
+    answers = {answer["question_id"]: answer for answer in reloaded.json()["answers"]}
+    assert answers[question_id]["is_flagged"] is True
+    assert answers[question_id]["text_answer"] is None
+
+
+def test_review_flag_can_be_removed_without_changing_the_answer(
+    client, admin_headers, student_headers
+):
+    exam, question_ids, token, _ = _open_paper(client, admin_headers, student_headers)
+    question_id = question_ids[1]
+
+    client.put(
+        f"/exams/{exam['id']}/answers/{question_id}",
+        json={"text_answer": "Keep this answer.", "is_flagged": True},
+        headers=exam_auth(token),
+    )
+    cleared = client.put(
+        f"/exams/{exam['id']}/answers/{question_id}",
+        json={"is_flagged": False},
+        headers=exam_auth(token),
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["is_flagged"] is False
+
+    reloaded = client.get(f"/exams/{exam['id']}/paper", headers=exam_auth(token)).json()
+    answers = {answer["question_id"]: answer for answer in reloaded["answers"]}
+    assert answers[question_id]["text_answer"] == "Keep this answer."
+    assert answers[question_id]["is_flagged"] is False
+
+
 def test_the_server_reports_the_word_count_it_enforced(client, admin_headers, student_headers, db_session):
     exam, question_ids, token, _ = _open_paper(client, admin_headers, student_headers)
     short_answer_id = question_ids[1]
@@ -287,6 +333,65 @@ def test_an_uploaded_answer_image_gets_a_thumbnail(client, admin_headers, studen
     assert body["image_answer_url"].startswith("/uploads/answers/")
     assert body["image_thumbnail_url"].startswith("/uploads/thumbs/")
     assert body["width"] == 1200
+
+
+def test_an_uploaded_answer_image_can_be_removed(client, admin_headers, student_headers):
+    from app.images import absolute_path
+
+    exam, image_question_id, token = _open_paper_with_image(client, admin_headers, student_headers, 70)
+    uploaded = client.post(
+        f"/exams/{exam['id']}/answers/{image_question_id}/image",
+        files={"file": ("answer.png", _png_bytes((80, 60)), "image/png")},
+        headers=exam_auth(token),
+    ).json()
+    original_path = absolute_path(uploaded["image_answer_url"])
+    thumbnail_path = absolute_path(uploaded["image_thumbnail_url"])
+    assert original_path and thumbnail_path
+
+    removed = client.delete(
+        f"/exams/{exam['id']}/answers/{image_question_id}/image",
+        headers=exam_auth(token),
+    )
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["removed"] is True
+    assert absolute_path(uploaded["image_answer_url"]) is None
+    assert absolute_path(uploaded["image_thumbnail_url"]) is None
+
+    paper = client.get(f"/exams/{exam['id']}/paper", headers=exam_auth(token)).json()
+    answer = next(item for item in paper["answers"] if item["question_id"] == image_question_id)
+    assert answer["image_answer_url"] is None
+
+
+def test_replacing_an_image_keeps_the_old_one_until_the_new_upload_succeeds(
+    client, admin_headers, student_headers
+):
+    from app.images import absolute_path
+
+    exam, image_question_id, token = _open_paper_with_image(client, admin_headers, student_headers, 71)
+    first = client.post(
+        f"/exams/{exam['id']}/answers/{image_question_id}/image",
+        files={"file": ("first.png", _png_bytes((70, 50)), "image/png")},
+        headers=exam_auth(token),
+    ).json()
+    first_path = absolute_path(first["image_answer_url"])
+    assert first_path
+
+    rejected = client.post(
+        f"/exams/{exam['id']}/answers/{image_question_id}/image",
+        files={"file": ("broken.png", b"not an image", "image/png")},
+        headers=exam_auth(token),
+    )
+    assert rejected.status_code == 422
+    assert absolute_path(first["image_answer_url"]) == first_path
+
+    replacement = client.post(
+        f"/exams/{exam['id']}/answers/{image_question_id}/image",
+        files={"file": ("second.png", _png_bytes((90, 65)), "image/png")},
+        headers=exam_auth(token),
+    )
+    assert replacement.status_code == 201, replacement.text
+    assert replacement.json()["image_answer_url"] != first["image_answer_url"]
+    assert absolute_path(first["image_answer_url"]) is None
 
 
 def test_a_file_that_is_not_an_image_is_refused(client, admin_headers, student_headers):

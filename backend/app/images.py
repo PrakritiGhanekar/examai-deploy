@@ -164,3 +164,24 @@ def absolute_path(url: str) -> Optional[str]:
         logger.warning("Rejected upload path outside the upload directory: %s", url)
         return None
     return candidate if os.path.exists(candidate) else None
+
+
+def delete_stored_images(*urls: Optional[str]) -> int:
+    """Remove answer originals/thumbnails without ever escaping UPLOAD_DIR."""
+    removed = 0
+    for url in urls:
+        if not url:
+            continue
+        path = absolute_path(url)
+        if path is None:
+            continue
+        try:
+            os.remove(path)
+            removed += 1
+        except FileNotFoundError:
+            continue
+        except OSError:
+            # A storage cleanup failure must not undo an otherwise valid
+            # answer replacement. The generated names make stale files inert.
+            logger.exception("Could not remove stored answer image %s", path)
+    return removed

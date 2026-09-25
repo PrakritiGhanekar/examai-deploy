@@ -28,6 +28,7 @@ import {
   X,
 } from "lucide-react";
 
+import { uploadAssetUrl } from "../../lib/api";
 import { COLORS, REVIEW_REASON, STATUS, suspicionBand } from "../../lib/theme";
 import { Avatar, Badge, Button } from "../ui/primitives";
 
@@ -181,7 +182,7 @@ export default function GradingDrawer({ answer, onClose, onSubmit }) {
                 <Button
                   variant="secondary"
                   className="w-full"
-                  onClick={() => window.open(answer.image_answer_url, "_blank", "noopener")}
+                  onClick={() => window.open(uploadAssetUrl(answer.image_answer_url), "_blank", "noopener")}
                 >
                   Open full resolution
                 </Button>

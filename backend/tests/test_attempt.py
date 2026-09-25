@@ -266,7 +266,8 @@ def test_saved_answers_come_back_with_the_paper(client, admin_headers, student_h
     reloaded = client.get(f"/exams/{exam['id']}/paper", headers=exam_auth(token)).json()
     assert reloaded["answers"] == [
         {"question_id": question_ids[2], "selected_option_ids": None,
-         "text_answer": "An essay.", "image_answer_url": None}
+         "text_answer": "An essay.", "image_answer_url": None,
+         "image_thumbnail_url": None, "is_flagged": False}
     ]
 
 

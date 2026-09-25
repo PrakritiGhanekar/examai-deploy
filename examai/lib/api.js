@@ -77,6 +77,11 @@ export function errorDetail(payload, fallback = "That request was rejected.") {
   return fallback;
 }
 
+export function uploadAssetUrl(url) {
+  if (!url) return null;
+  return url.startsWith("/uploads/") ? `/api/media/${url.slice("/uploads/".length)}` : url;
+}
+
 export const api = {
   get: (path) => request(path),
   post: (path, body) => request(path, { method: "POST", body }),

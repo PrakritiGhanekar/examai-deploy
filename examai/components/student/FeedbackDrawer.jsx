@@ -13,9 +13,10 @@
  * was right is the whole point of feedback rather than a leak.
  */
 
-import { Check, Loader2, X } from "lucide-react";
+import { Check, Loader2, Users, X } from "lucide-react";
+import Image from "next/image";
 
-import { useApiData } from "../../lib/api";
+import { uploadAssetUrl, useApiData } from "../../lib/api";
 import { COLORS, SCORE_BANDS, STATUS, scoreBandIndex } from "../../lib/theme";
 import { Badge } from "../ui/primitives";
 
@@ -117,6 +118,42 @@ export default function FeedbackDrawer({ examId, onClose }) {
                 </span>
               </div>
 
+              <section
+                className="mb-6 rounded-lg border px-4 py-3"
+                style={{ borderColor: COLORS.border, backgroundColor: "#FAFAFA" }}
+                aria-label="Cohort comparison"
+              >
+                <div className="mb-3 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Users className="h-4 w-4" style={{ color: COLORS.accent }} aria-hidden="true" />
+                    <div>
+                      <p className="text-xs font-semibold">Your cohort comparison</p>
+                      <p className="text-[11px]" style={{ color: COLORS.inkMuted }}>
+                        Percentile rank: {data.percentile_rank} · {data.cohort_size} published {data.cohort_size === 1 ? "result" : "results"}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="text-sm font-semibold" style={{ color: COLORS.accentDark }}>
+                    {data.score_percent}%
+                  </span>
+                </div>
+
+                <div className="relative h-2 rounded-full bg-[#E5E5E5]" aria-hidden="true">
+                  <div
+                    className="absolute inset-y-0 left-0 rounded-full"
+                    style={{ width: `${Math.min(100, Math.max(0, data.score_percent))}%`, backgroundColor: COLORS.accent }}
+                  />
+                  <span
+                    className="absolute top-1/2 h-4 w-0.5 -translate-y-1/2 bg-[#605E5C]"
+                    style={{ left: `${Math.min(100, Math.max(0, data.cohort_average_percent))}%` }}
+                  />
+                </div>
+                <div className="mt-2 flex justify-between text-[10px]" style={{ color: COLORS.inkMuted }}>
+                  <span>Your score: {data.score_percent}%</span>
+                  <span>Cohort average: {data.cohort_average_percent}%</span>
+                </div>
+              </section>
+
               <ol className="space-y-5">
                 {data.answers.map((answer, index) => {
                   const chosen = answer.selected_option_ids || [];
@@ -151,6 +188,43 @@ export default function FeedbackDrawer({ examId, onClose }) {
                             />
                           ))}
                         </ul>
+                      ) : answer.image_answer_url ? (
+                        <a
+                          href={uploadAssetUrl(answer.image_answer_url)}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="block overflow-hidden rounded border"
+                          style={{ borderColor: COLORS.border, backgroundColor: "#FAFAFA" }}
+                        >
+                          <span className="relative block">
+                            <Image
+                              src={uploadAssetUrl(answer.image_answer_url)}
+                              alt={`Your uploaded answer for question ${index + 1}`}
+                              width={1280}
+                              height={960}
+                              unoptimized
+                              className="max-h-72 w-full object-contain"
+                            />
+                            {(answer.image_annotation_notes || []).map((note, noteIndex) => (
+                              <span
+                                key={`${note.x}-${note.y}-${noteIndex}`}
+                                className="absolute max-w-40 rounded border bg-white/95 px-2 py-1 text-[10px] leading-tight shadow"
+                                style={{
+                                  left: `${note.x * 100}%`,
+                                  top: `${note.y * 100}%`,
+                                  borderColor: note.color,
+                                  color: COLORS.ink,
+                                  transform: `translate(${note.x > 0.72 ? "-100%" : "0"}, -50%)`,
+                                }}
+                              >
+                                <strong style={{ color: note.color }}>{noteIndex + 1}.</strong> {note.text}
+                              </span>
+                            ))}
+                          </span>
+                          <span className="block border-t px-3 py-2 text-[11px]" style={{ borderColor: COLORS.border, color: COLORS.inkMuted }}>
+                            Open your handwritten answer
+                          </span>
+                        </a>
                       ) : (
                         <div
                           className="rounded border px-3 py-2 text-xs leading-relaxed"

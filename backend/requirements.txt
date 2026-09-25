@@ -30,17 +30,18 @@ APScheduler==3.11.3           # server-side auto-submission when the clock expir
 
 # --- Images ---
 Pillow==11.3.0                # answer-image validation and thumbnail generation
+pytesseract==0.3.13           # local OCR client; Docker installs the Tesseract binary
 
 # --- Tests ---
 pytest==8.4.2
 httpx==0.28.1                 # required by fastapi.testclient.TestClient
 
-# --- Optional: OCR for handwritten answers (set OCR_ENGINE) ---
-# Neither is imported unless the matching engine is selected, and the default
-# engine is a stub, so a plain install needs neither.
-#   OCR_ENGINE=tesseract      pip install pytesseract        + tesseract on PATH
+# --- OCR for handwritten answers (set OCR_ENGINE) ---
+# The Python client is installed above. A non-Docker host must also install the
+# Tesseract binary; the production Docker image does this automatically.
+#   OCR_ENGINE=tesseract      requires tesseract on PATH
 #   OCR_ENGINE=google_vision  pip install google-cloud-vision + GOOGLE_APPLICATION_CREDENTIALS
 
-# --- Optional: LLM subjective grading (set LLM_GRADER) ---
-# Defaults to the offline heuristic grader, which needs nothing.
-#   LLM_GRADER=openai         pip install openai             + OPENAI_API_KEY
+# --- LLM subjective grading (set LLM_GRADER=openai) ---
+# Uses the OpenAI Responses API through the pinned httpx dependency above;
+# no optional SDK install is required. OPENAI_API_KEY remains required.

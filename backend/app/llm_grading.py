@@ -24,6 +24,7 @@ import re
 from dataclasses import dataclass, field
 from typing import List, Optional, Protocol
 
+import httpx
 from sqlalchemy.orm import Session, joinedload
 
 from . import models
@@ -180,29 +181,41 @@ class HeuristicGrader:
 
 class OpenAIGrader:
     """
-    Calls a hosted chat model with JSON-mode output.
+    Calls the Responses API with strict Structured Outputs.
 
-    The SDK is imported inside the constructor, not at module scope, so the
-    application starts and the tests run on a machine that has never installed
-    it. A deployment that wants this grader gets a clear error at startup; one
-    that does not is unaffected.
+    httpx is already a direct application dependency, so production grading
+    does not silently fail because an optional SDK was never installed. The
+    response is constrained to the exact grading contract and store=False is
+    explicit because candidate answers should not be retained as API state.
     """
 
-    def __init__(self, model: str = "gpt-4o", api_key: Optional[str] = None, timeout: float = 30.0):
-        try:
-            from openai import OpenAI
-        except ImportError as exc:  # pragma: no cover - depends on the deployment
-            raise RuntimeError(
-                "LLM_GRADER=openai requires the openai package. "
-                "Install it or set LLM_GRADER=heuristic."
-            ) from exc
-
+    def __init__(
+        self,
+        model: str = "gpt-4o",
+        api_key: Optional[str] = None,
+        timeout: float = 30.0,
+        http_client: Optional[httpx.Client] = None,
+    ):
         key = api_key or os.environ.get("OPENAI_API_KEY")
         if not key:
             raise RuntimeError("LLM_GRADER=openai requires OPENAI_API_KEY to be set.")
 
-        self._client = OpenAI(api_key=key, timeout=timeout)
+        self._client = http_client or httpx.Client(
+            base_url="https://api.openai.com",
+            headers={"Authorization": f"Bearer {key}"},
+            timeout=timeout,
+        )
         self.name = model
+
+    @staticmethod
+    def _output_text(payload: dict) -> str:
+        for item in payload.get("output", []):
+            if item.get("type") != "message":
+                continue
+            for content in item.get("content", []):
+                if content.get("type") == "output_text" and content.get("text"):
+                    return str(content["text"])
+        raise RuntimeError("OpenAI grading response contained no structured output.")
 
     def grade(
         self,
@@ -224,16 +237,51 @@ class OpenAIGrader:
             ensure_ascii=False,
         )
 
-        response = self._client.chat.completions.create(
-            model=self.name,
-            response_format={"type": "json_object"},
-            temperature=0,  # marking must not vary between identical answers
-            messages=[
-                {"role": "system", "content": GRADING_SYSTEM_PROMPT},
-                {"role": "user", "content": user_payload},
-            ],
+        response = self._client.post(
+            "/v1/responses",
+            json={
+                "model": self.name,
+                "store": False,
+                "temperature": 0,
+                "input": [
+                    {"role": "system", "content": GRADING_SYSTEM_PROMPT},
+                    {"role": "user", "content": user_payload},
+                ],
+                "text": {
+                    "format": {
+                        "type": "json_schema",
+                        "name": "grade_suggestion",
+                        "strict": True,
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "score": {"type": "number"},
+                                "justification": {"type": "string"},
+                                "concepts_matched": {
+                                    "type": "array",
+                                    "items": {"type": "string"},
+                                },
+                                "concepts_missed": {
+                                    "type": "array",
+                                    "items": {"type": "string"},
+                                },
+                                "confidence": {"type": "number"},
+                            },
+                            "required": [
+                                "score",
+                                "justification",
+                                "concepts_matched",
+                                "concepts_missed",
+                                "confidence",
+                            ],
+                            "additionalProperties": False,
+                        },
+                    }
+                },
+            },
         )
-        raw = response.choices[0].message.content or "{}"
+        response.raise_for_status()
+        raw = self._output_text(response.json())
         data = json.loads(raw)
 
         return GradeSuggestion(
