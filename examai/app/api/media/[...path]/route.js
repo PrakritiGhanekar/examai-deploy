@@ -1,3 +1,5 @@
+import { cookies } from "next/headers";
+
 const API_BASE_URL = (process.env.API_BASE_URL || "http://localhost:8000").replace(/\/$/, "");
 
 /**
@@ -12,8 +14,16 @@ export async function GET(request, context) {
   if (!Array.isArray(path) || path.length === 0 || path.some((part) => part === "." || part === "..")) {
     return new Response("Invalid image path.", { status: 400 });
   }
+  const cookieStore = await cookies();
+  const token = cookieStore.get("examai_token")?.value;
+  if (!token) {
+    return new Response("Not signed in.", { status: 401 });
+  }
   const safePath = (path || []).map(encodeURIComponent).join("/");
-  const upstream = await fetch(`${API_BASE_URL}/uploads/${safePath}`, { cache: "no-store" });
+  const upstream = await fetch(`${API_BASE_URL}/media/${safePath}`, {
+    cache: "no-store",
+    headers: { Authorization: `Bearer ${token}` },
+  });
 
   if (!upstream.ok || !upstream.body) {
     return new Response("Image not found.", { status: upstream.status || 404 });

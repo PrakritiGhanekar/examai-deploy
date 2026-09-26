@@ -1,6 +1,3 @@
-import os
-import shutil
-import uuid
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
@@ -9,18 +6,9 @@ from sqlalchemy.orm import Session, joinedload
 from .. import models, schemas
 from ..auth import get_current_user, require_role
 from ..database import get_db
+from ..images import UploadRejected, store_question_image
 
 router = APIRouter(prefix="/questions", tags=["questions"])
-
-UPLOAD_DIR = os.environ.get(
-    "EXAMAI_UPLOAD_DIR",
-    os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "uploads"),
-)
-os.makedirs(UPLOAD_DIR, exist_ok=True)
-
-ALLOWED_IMAGE_TYPES = {"image/png", "image/jpeg", "image/jpg", "image/webp"}
-MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB
-
 
 # ---------------------------------------------------------------------------
 # Create
@@ -72,26 +60,16 @@ def create_question(
     dependencies=[Depends(require_role("Admin", "Examiner"))],
 )
 def upload_question_image(file: UploadFile = File(...)):
-    if file.content_type not in ALLOWED_IMAGE_TYPES:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported image type: {file.content_type}",
-        )
-
     contents = file.file.read()
-    if len(contents) > MAX_IMAGE_BYTES:
+    try:
+        image_url = store_question_image(contents)
+    except UploadRejected as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Image exceeds 5MB limit.",
-        )
+            detail=str(exc),
+        ) from exc
 
-    ext = os.path.splitext(file.filename)[1] or ".png"
-    filename = f"{uuid.uuid4().hex}{ext}"
-    filepath = os.path.join(UPLOAD_DIR, filename)
-    with open(filepath, "wb") as f:
-        f.write(contents)
-
-    return {"image_url": f"/uploads/{filename}"}
+    return {"image_url": image_url}
 
 
 # ---------------------------------------------------------------------------

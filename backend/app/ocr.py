@@ -27,7 +27,7 @@ from typing import Optional, Protocol
 from sqlalchemy.orm import Session
 
 from . import models
-from .images import absolute_path
+from .object_storage import materialized_path
 
 logger = logging.getLogger(__name__)
 
@@ -186,16 +186,17 @@ def run_ocr_on_answer(
     `handwritten` when text came back, `ocr_failed` when it did not, so the
     queue can show "unreadable, open the image" as its own state.
     """
-    path = absolute_path(answer.image_answer_url or "")
-    if path is None:
-        return None
-
     engine = engine or get_engine()
-    try:
-        result = engine.extract(path)
-    except Exception:  # noqa: BLE001 - engine failures must not block submission
-        logger.exception("OCR failed for answer %s", answer.id)
-        result = OcrResult(text="", confidence=0.0, engine=getattr(engine, "name", "unknown"))
+    with materialized_path(answer.image_answer_url or "") as path:
+        if path is None:
+            return None
+        try:
+            result = engine.extract(path)
+        except Exception:  # noqa: BLE001 - engine failures must not block submission
+            logger.exception("OCR failed for answer %s", answer.id)
+            result = OcrResult(
+                text="", confidence=0.0, engine=getattr(engine, "name", "unknown")
+            )
 
     answer.ocr_text = result.text or None
     answer.ocr_confidence = result.confidence

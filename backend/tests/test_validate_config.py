@@ -13,6 +13,11 @@ def test_non_strict_local_configuration_needs_no_environment(monkeypatch):
         "OCR_ENGINE",
         "GOOGLE_APPLICATION_CREDENTIALS",
         "EXAMAI_UPLOAD_DIR",
+        "OBJECT_STORAGE",
+        "SUPABASE_URL",
+        "SUPABASE_SECRET_KEY",
+        "SUPABASE_SERVICE_ROLE_KEY",
+        "SUPABASE_STORAGE_BUCKET",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -47,3 +52,19 @@ def test_upload_directory_is_created(monkeypatch, tmp_path):
     validate()
 
     assert upload_dir.is_dir()
+
+
+def test_supabase_storage_requires_all_server_credentials(monkeypatch):
+    monkeypatch.setenv("OBJECT_STORAGE", "supabase")
+    monkeypatch.delenv("SUPABASE_URL", raising=False)
+    monkeypatch.delenv("SUPABASE_SECRET_KEY", raising=False)
+    monkeypatch.delenv("SUPABASE_SERVICE_ROLE_KEY", raising=False)
+    monkeypatch.delenv("SUPABASE_STORAGE_BUCKET", raising=False)
+
+    with pytest.raises(SystemExit) as exc_info:
+        validate()
+
+    message = str(exc_info.value)
+    assert "SUPABASE_URL" in message
+    assert "SUPABASE_SECRET_KEY" in message
+    assert "SUPABASE_STORAGE_BUCKET" in message

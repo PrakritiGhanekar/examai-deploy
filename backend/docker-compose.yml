@@ -38,6 +38,7 @@ services:
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-local-compose-only-secret-change-before-sharing}
       EXAMAI_STRICT_CONFIG: "1"
       EXAMAI_UPLOAD_DIR: /var/lib/examai/uploads
+      OBJECT_STORAGE: local
       OCR_ENGINE: ${OCR_ENGINE:-tesseract}
       OCR_LANG: ${OCR_LANG:-eng}
       LLM_GRADER: ${LLM_GRADER:-heuristic}

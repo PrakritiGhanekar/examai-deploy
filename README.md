@@ -157,6 +157,8 @@ examai/
 Everything has a working default; copy `backend/.env.example` to
 `backend/.env` to change any of it.
 
+For the Vercel + Render + Supabase deployment, follow [DEPLOYMENT.md](DEPLOYMENT.md).
+
 | Variable                   | Default                     | Effect                                               |
 | -------------------------- | --------------------------- | ---------------------------------------------------- |
 | `JWT_SECRET_KEY`           | a known dev string          | signs login and exam tokens — **change it**           |

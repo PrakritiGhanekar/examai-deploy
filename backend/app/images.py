@@ -12,17 +12,20 @@ from __future__ import annotations
 
 import io
 import logging
-import os
 import secrets
 from dataclasses import dataclass
-from typing import Optional, Tuple
+from typing import Optional
+
+from .object_storage import (
+    LocalObjectStorage,
+    StorageError,
+    get_storage,
+    key_from_url,
+    url_for_key,
+)
 
 logger = logging.getLogger(__name__)
 
-UPLOAD_DIR = os.environ.get(
-    "EXAMAI_UPLOAD_DIR",
-    os.path.join(os.path.dirname(os.path.dirname(__file__)), "uploads"),
-)
 ANSWERS_SUBDIR = "answers"
 THUMBS_SUBDIR = "thumbs"
 
@@ -32,6 +35,7 @@ THUMBS_SUBDIR = "thumbs"
 THUMBNAIL_MAX_EDGE = 420
 
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024  # 8 MB; a phone photo of one page fits easily
+MAX_QUESTION_IMAGE_BYTES = 5 * 1024 * 1024
 
 # Only formats the pipeline can actually decode and OCR. HEIC is excluded on
 # purpose: Safari will happily send it and Pillow cannot read it without an
@@ -53,20 +57,51 @@ class StoredImage:
     byte_size: int
 
 
-def _ensure_dirs() -> Tuple[str, str]:
-    answers = os.path.join(UPLOAD_DIR, ANSWERS_SUBDIR)
-    thumbs = os.path.join(UPLOAD_DIR, THUMBS_SUBDIR)
-    os.makedirs(answers, exist_ok=True)
-    os.makedirs(thumbs, exist_ok=True)
-    return answers, thumbs
-
-
 def _load_pillow():
     try:
         from PIL import Image  # noqa: PLC0415 - optional dependency, see module docstring
         return Image
     except ImportError:
         return None
+
+
+def _validated_image(raw: bytes, *, max_bytes: int):
+    if not raw:
+        raise UploadRejected("The uploaded file is empty.")
+    if len(raw) > max_bytes:
+        raise UploadRejected(
+            f"Image is {len(raw) // 1024}KB; the limit is {max_bytes // 1024}KB."
+        )
+
+    Image = _load_pillow()
+    if Image is None:
+        raise UploadRejected("Image validation is temporarily unavailable.")
+    try:
+        image = Image.open(io.BytesIO(raw))
+        image.verify()
+        image = Image.open(io.BytesIO(raw))
+    except Exception as exc:  # noqa: BLE001 - Pillow raises many types here
+        raise UploadRejected("That file is not a readable image.") from exc
+
+    image_format = (image.format or "").upper()
+    if image_format not in ALLOWED_FORMATS:
+        raise UploadRejected(
+            f"{image_format or 'That format'} is not supported. Upload a JPEG, PNG or WEBP."
+        )
+    return image, image_format
+
+
+def store_question_image(raw: bytes) -> str:
+    """Validate and store reference art for a question prompt."""
+    _, image_format = _validated_image(raw, max_bytes=MAX_QUESTION_IMAGE_BYTES)
+    extension = ALLOWED_FORMATS[image_format]
+    key = f"questions/{secrets.token_hex(16)}{extension}"
+    content_type = {".jpg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}[extension]
+    try:
+        get_storage().put(key, raw, content_type)
+    except StorageError as exc:
+        raise UploadRejected("The image could not be stored. Please retry.") from exc
+    return url_for_key(key)
 
 
 def store_answer_image(
@@ -90,41 +125,33 @@ def store_answer_image(
             f"Image is {len(raw) // 1024}KB; the limit is {MAX_UPLOAD_BYTES // 1024}KB."
         )
 
-    answers_dir, thumbs_dir = _ensure_dirs()
+    storage = get_storage()
     # Collision-proof without leaking how many uploads exist or who sent them.
     stem = f"s{session_id}_q{question_id}_{secrets.token_hex(8)}"
 
     Image = _load_pillow()
     if Image is None:
         logger.warning("Pillow not installed: storing upload without validation or thumbnail.")
-        path = os.path.join(answers_dir, f"{stem}.bin")
-        with open(path, "wb") as handle:
-            handle.write(raw)
+        key = f"{ANSWERS_SUBDIR}/{stem}.bin"
+        storage.put(key, raw, "application/octet-stream")
         return StoredImage(
-            url=f"/uploads/{ANSWERS_SUBDIR}/{stem}.bin",
+            url=url_for_key(key),
             thumbnail_url=None,
             width=0,
             height=0,
             byte_size=len(raw),
         )
 
-    try:
-        image = Image.open(io.BytesIO(raw))
-        image.verify()  # cheap structural check; consumes the handle
-        image = Image.open(io.BytesIO(raw))  # so it must be reopened to use
-    except Exception as exc:  # noqa: BLE001 - Pillow raises many types here
-        raise UploadRejected("That file is not a readable image.") from exc
-
-    image_format = (image.format or "").upper()
-    if image_format not in ALLOWED_FORMATS:
-        raise UploadRejected(
-            f"{image_format or 'That format'} is not supported. Upload a JPEG, PNG or WEBP."
-        )
+    image, image_format = _validated_image(raw, max_bytes=MAX_UPLOAD_BYTES)
 
     extension = ALLOWED_FORMATS[image_format]
     filename = f"{stem}{extension}"
-    with open(os.path.join(answers_dir, filename), "wb") as handle:
-        handle.write(raw)
+    original_key = f"{ANSWERS_SUBDIR}/{filename}"
+    content_type = {".jpg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}[extension]
+    try:
+        storage.put(original_key, raw, content_type)
+    except StorageError as exc:
+        raise UploadRejected("The image could not be stored. Please retry.") from exc
 
     thumbnail_url = None
     try:
@@ -136,13 +163,16 @@ def store_answer_image(
         thumb = ImageOps.exif_transpose(thumb)
         thumb.thumbnail((THUMBNAIL_MAX_EDGE, THUMBNAIL_MAX_EDGE))
         thumb_name = f"{stem}.jpg"
-        thumb.save(os.path.join(thumbs_dir, thumb_name), "JPEG", quality=82, optimize=True)
-        thumbnail_url = f"/uploads/{THUMBS_SUBDIR}/{thumb_name}"
+        buffer = io.BytesIO()
+        thumb.save(buffer, "JPEG", quality=82, optimize=True)
+        thumb_key = f"{THUMBS_SUBDIR}/{thumb_name}"
+        storage.put(thumb_key, buffer.getvalue(), "image/jpeg")
+        thumbnail_url = url_for_key(thumb_key)
     except Exception:  # noqa: BLE001
         logger.exception("Thumbnail generation failed for %s; original kept.", filename)
 
     return StoredImage(
-        url=f"/uploads/{ANSWERS_SUBDIR}/{filename}",
+        url=url_for_key(original_key),
         thumbnail_url=thumbnail_url,
         width=image.width,
         height=image.height,
@@ -157,13 +187,12 @@ def absolute_path(url: str) -> Optional[str]:
     Refuses anything that escapes the upload directory, so a crafted url column
     cannot make the OCR worker read /etc/passwd.
     """
-    if not url or not url.startswith("/uploads/"):
+    key = key_from_url(url)
+    storage = get_storage()
+    if key is None or not isinstance(storage, LocalObjectStorage):
         return None
-    candidate = os.path.realpath(os.path.join(UPLOAD_DIR, url[len("/uploads/"):]))
-    if not candidate.startswith(os.path.realpath(UPLOAD_DIR) + os.sep):
-        logger.warning("Rejected upload path outside the upload directory: %s", url)
-        return None
-    return candidate if os.path.exists(candidate) else None
+    candidate = storage.path_for_key(key)
+    return str(candidate) if candidate and candidate.is_file() else None
 
 
 def delete_stored_images(*urls: Optional[str]) -> int:
@@ -172,16 +201,13 @@ def delete_stored_images(*urls: Optional[str]) -> int:
     for url in urls:
         if not url:
             continue
-        path = absolute_path(url)
-        if path is None:
+        key = key_from_url(url)
+        if key is None:
             continue
         try:
-            os.remove(path)
-            removed += 1
-        except FileNotFoundError:
-            continue
-        except OSError:
+            removed += int(get_storage().delete(key))
+        except StorageError:
             # A storage cleanup failure must not undo an otherwise valid
             # answer replacement. The generated names make stale files inert.
-            logger.exception("Could not remove stored answer image %s", path)
+            logger.exception("Could not remove stored answer image %s", url)
     return removed

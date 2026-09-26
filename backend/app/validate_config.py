@@ -37,8 +37,26 @@ def validate() -> None:
         elif not Path(credentials).is_file():
             errors.append("GOOGLE_APPLICATION_CREDENTIALS does not point to a file.")
 
+    storage_provider = os.environ.get("OBJECT_STORAGE", "local").strip().lower()
+    if storage_provider not in ("local", "supabase"):
+        errors.append("OBJECT_STORAGE must be either local or supabase.")
+    elif storage_provider == "supabase":
+        if not os.environ.get("SUPABASE_URL", "").strip():
+            errors.append("SUPABASE_URL is required when OBJECT_STORAGE=supabase.")
+        if not (
+            os.environ.get("SUPABASE_SECRET_KEY", "").strip()
+            or os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+        ):
+            errors.append(
+                "SUPABASE_SECRET_KEY is required when OBJECT_STORAGE=supabase."
+            )
+        if not os.environ.get("SUPABASE_STORAGE_BUCKET", "").strip():
+            errors.append(
+                "SUPABASE_STORAGE_BUCKET is required when OBJECT_STORAGE=supabase."
+            )
+
     upload_dir = os.environ.get("EXAMAI_UPLOAD_DIR", "").strip()
-    if upload_dir:
+    if upload_dir and storage_provider == "local":
         try:
             Path(upload_dir).mkdir(parents=True, exist_ok=True)
         except OSError as exc:

@@ -3,7 +3,6 @@ from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 
 from . import models, schemas
@@ -15,6 +14,7 @@ from .routers import (
     dashboard_router,
     exams_router,
     grading_router,
+    media_router,
     proctor_router,
     questions_router,
     registration_router,
@@ -45,23 +45,29 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="ExamAI API", lifespan=lifespan)
 
-# Allow the Next.js dev server to call this API.
+# Allow local Next.js plus explicitly configured hosted frontends.
+configured_origins = [
+    origin.strip().rstrip("/")
+    for origin in os.environ.get("CORS_ORIGINS", "").split(",")
+    if origin.strip()
+]
+cors_origins = list(
+    dict.fromkeys(
+        [
+            "http://localhost:3000",
+            "http://localhost:3001",
+            "http://127.0.0.1:3001",
+            *configured_origins,
+        ]
+    )
+)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://localhost:3001", "http://127.0.0.1:3001"],
+    allow_origins=cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# Serve uploaded question/answer images at /uploads/<filename>
-UPLOAD_DIR = os.environ.get(
-    "EXAMAI_UPLOAD_DIR",
-    os.path.join(os.path.dirname(os.path.dirname(__file__)), "uploads"),
-)
-os.makedirs(UPLOAD_DIR, exist_ok=True)
-app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
-
 
 @app.get("/health", tags=["system"])
 def health_check():
@@ -105,6 +111,7 @@ app.include_router(exams_router.router)
 app.include_router(attempt_router.router)
 app.include_router(proctor_router.router)
 app.include_router(grading_router.router)
+app.include_router(media_router.router)
 app.include_router(dashboard_router.router)
 app.include_router(registration_router.router)
 app.include_router(admin_router.router)
