@@ -32,10 +32,12 @@ import { COLORS, EXAM_STATE, SCORE_BANDS, STATUS, formatClock, scoreBandIndex } 
 import { Avatar, Badge, Button, HeroFigure, Panel } from "../ui/primitives";
 import FeedbackDrawer from "./FeedbackDrawer";
 import SystemCheck from "./SystemCheck";
+import { LanguageSelect, LANGUAGES, useI18n } from "../../lib/i18n";
+import PwaRegister from "../PwaRegister";
 
-function formatWhen(iso) {
+function formatWhen(iso, locale = "en-IN") {
   if (!iso) return "Not scheduled";
-  return new Date(iso).toLocaleString("en-IN", {
+  return new Date(iso).toLocaleString(locale, {
     day: "numeric",
     month: "short",
     hour: "2-digit",
@@ -44,8 +46,9 @@ function formatWhen(iso) {
   });
 }
 
-function ExamCard({ card, onEnter, onViewFeedback }) {
+function ExamCard({ card, onEnter, onViewFeedback, t, locale }) {
   const state = EXAM_STATE[card.state] || EXAM_STATE.scheduled;
+  const stateLabels = { scheduled: "Scheduled", available: "Available", in_progress: "In progress", submitted: "Submitted", under_review: "Under review", published: "Published" };
   const live = card.state === "in_progress";
   const published = card.state === "published";
 
@@ -63,17 +66,17 @@ function ExamCard({ card, onEnter, onViewFeedback }) {
               tells a student less than the wrap costs. */}
           <h3 className="line-clamp-2 text-sm font-semibold">{card.title}</h3>
           <p className="text-[11px]" style={{ color: COLORS.inkMuted }}>
-            {card.subject} · {card.question_count} questions · {card.duration_minutes} min
+            {card.subject} · {t("{count} questions · {minutes} min", { count: card.question_count, minutes: card.duration_minutes })}
           </p>
         </div>
         <Badge tone={{ ...state, key: card.state === "published" ? "good" : card.state === "in_progress" ? "warning" : "neutral" }}>
-          {state.label}
+          {t(stateLabels[card.state] || state.label)}
         </Badge>
       </div>
 
       <div className="mt-3 flex items-center gap-1.5 text-[11px]" style={{ color: COLORS.inkMuted }}>
         <CalendarClock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        {card.submitted_at ? `Submitted ${formatWhen(card.submitted_at)}` : formatWhen(card.scheduled_start)}
+        {card.submitted_at ? t("Submitted on {date}", { date: formatWhen(card.submitted_at, locale) }) : formatWhen(card.scheduled_start, locale)}
       </div>
 
       {live && (
@@ -84,7 +87,7 @@ function ExamCard({ card, onEnter, onViewFeedback }) {
           <div className="flex items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 text-[11px] font-medium" style={{ color: STATUS.warning.text }}>
               <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-              Time remaining
+              {t("Time remaining")}
             </span>
             <span className="text-sm font-semibold tabular-nums" style={{ color: STATUS.warning.text }}>
               {formatClock(card.seconds_remaining)}
@@ -97,7 +100,7 @@ function ExamCard({ card, onEnter, onViewFeedback }) {
         <div className="mt-3">
           <div className="mb-1 flex items-baseline justify-between">
             <span className="text-[11px]" style={{ color: COLORS.inkMuted }}>
-              Your score
+              {t("Your score")}
             </span>
             <span className="text-sm font-semibold tabular-nums" style={{ color: SCORE_BANDS[scoreBandIndex(card.score_percent)] }}>
               {card.total_score}
@@ -121,8 +124,7 @@ function ExamCard({ card, onEnter, onViewFeedback }) {
 
       {card.state === "under_review" && (
         <p className="mt-3 text-[11px]" style={{ color: COLORS.inkMuted }}>
-          Your written answers are being marked. The result appears here once an examiner has
-          finished — machine scores are never published on their own.
+          {t("Your written answers are being marked. The result appears here once an examiner has finished — machine scores are never published on their own.")}
         </p>
       )}
 
@@ -131,19 +133,19 @@ function ExamCard({ card, onEnter, onViewFeedback }) {
       <div className="mt-auto pt-4">
         {live ? (
           <Button variant="primary" className="w-full" onClick={onEnter}>
-            Resume exam <ArrowRight className="h-3.5 w-3.5" />
+            {t("Resume exam")} <ArrowRight className="h-3.5 w-3.5" />
           </Button>
         ) : card.state === "available" ? (
           <Button variant="primary" className="w-full" onClick={onEnter}>
-            Start exam <ArrowRight className="h-3.5 w-3.5" />
+            {t("Start exam")} <ArrowRight className="h-3.5 w-3.5" />
           </Button>
         ) : published ? (
           <Button variant="secondary" className="w-full" onClick={() => onViewFeedback(card.exam_id)}>
-            View feedback
+            {t("View feedback")}
           </Button>
         ) : (
           <Button variant="secondary" className="w-full" disabled>
-            {card.state === "scheduled" ? "Opens " + formatWhen(card.scheduled_start) : "Awaiting result"}
+            {card.state === "scheduled" ? t("Opens {date}", { date: formatWhen(card.scheduled_start, locale) }) : t("Awaiting result")}
           </Button>
         )}
       </div>
@@ -156,6 +158,8 @@ function ExamCard({ card, onEnter, onViewFeedback }) {
  * `cards` absent  -> load /dashboard/student.
  */
 export default function StudentHome({ user, onLogout, onEnterExam, cards = null }) {
+  const { t, language } = useI18n();
+  const locale = LANGUAGES.find((item) => item.code === language)?.locale || "en-IN";
   const [feedbackExamId, setFeedbackExamId] = useState(null);
   // `reload` matters here: the card grid is hidden on error, and an exam's
   // "time remaining" is a snapshot taken when the page loaded. Without a
@@ -199,13 +203,15 @@ export default function StudentHome({ user, onLogout, onEnterExam, cards = null 
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-3">
-            <span className="hidden text-xs sm:inline" style={{ color: COLORS.inkMuted }}>
+          <div className="flex items-center gap-2 sm:gap-3">
+            <LanguageSelect />
+            <span className="hidden text-xs lg:inline" style={{ color: COLORS.inkMuted }}>
               {user?.name}
             </span>
             <Avatar name={user?.name || "Student"} size={32} />
+            <div className="hidden sm:block"><PwaRegister /></div>
             {onLogout && (
-              <button onClick={onLogout} className="rounded p-1 hover:bg-[#F0F0F0]" aria-label="Sign out">
+              <button onClick={onLogout} className="flex h-10 w-10 items-center justify-center rounded hover:bg-[#F0F0F0]" aria-label={t("Sign out")} title={t("Sign out")}>
                 <LogOut className="h-4 w-4" style={{ color: COLORS.inkMuted }} />
               </button>
             )}
@@ -214,13 +220,14 @@ export default function StudentHome({ user, onLogout, onEnterExam, cards = null 
       </header>
 
       <main className="mx-auto max-w-[1100px] space-y-5 px-4 py-5 sm:px-6">
+        <div className="flex justify-end sm:hidden"><PwaRegister /></div>
         {loading && (
           <div
             className="flex items-center justify-center gap-2 rounded-lg border bg-white py-12 text-xs"
             style={{ borderColor: COLORS.border, color: COLORS.inkMuted }}
           >
             <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-            Loading your exams…
+            {t("Loading your exams…")}
           </div>
         )}
 
@@ -231,7 +238,7 @@ export default function StudentHome({ user, onLogout, onEnterExam, cards = null 
           >
             <span className="flex-1">{error}</span>
             <Button variant="secondary" onClick={reload}>
-              <RefreshCw className="h-3.5 w-3.5" /> Try again
+              <RefreshCw className="h-3.5 w-3.5" /> {t("Try again")}
             </Button>
           </div>
         )}
@@ -242,9 +249,9 @@ export default function StudentHome({ user, onLogout, onEnterExam, cards = null 
             style={{ borderColor: COLORS.border }}
           >
             <BookOpen className="mx-auto h-7 w-7" style={{ color: COLORS.inkFaint }} aria-hidden="true" />
-            <p className="mt-2 text-xs font-medium">No exams yet</p>
+            <p className="mt-2 text-xs font-medium">{t("No exams yet")}</p>
             <p className="mt-0.5 text-[11px]" style={{ color: COLORS.inkMuted }}>
-              Published exams appear here when your examiner schedules one.
+              {t("Published exams appear here when your examiner schedules one.")}
             </p>
           </div>
         )}
@@ -257,22 +264,22 @@ export default function StudentHome({ user, onLogout, onEnterExam, cards = null 
           {published.length > 0 ? (
             <Panel bodyClass="p-4">
               <HeroFigure
-                label="Average across published results"
+                label={t("Average across published results")}
                 value={average ?? "—"}
                 unit="%"
-                caption={`${published.length} results published · ${done.length - published.length} still being marked`}
+                caption={t("{count} results published · {pending} still being marked", { count: published.length, pending: done.length - published.length })}
               />
             </Panel>
           ) : (
             <Panel bodyClass="p-4">
               <p className="text-[11px]" style={{ color: COLORS.inkMuted }}>
-                Your average
+                {t("Your average")}
               </p>
               <p className="mt-1 text-2xl font-semibold" style={{ color: COLORS.inkFaint }}>
                 —
               </p>
               <p className="mt-1.5 text-xs" style={{ color: COLORS.inkMuted }}>
-                Appears once a result is published.
+                {t("Appears once a result is published.")}
               </p>
             </Panel>
           )}
@@ -284,11 +291,11 @@ export default function StudentHome({ user, onLogout, onEnterExam, cards = null 
           <section>
             <h2 className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide" style={{ color: COLORS.inkMuted }}>
               <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-              Happening now
+              {t("Happening now")}
             </h2>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {live.map((card) => (
-                <ExamCard key={card.exam_id} card={card} onEnter={() => onEnterExam?.(card.exam_id)} onViewFeedback={setFeedbackExamId} />
+                <ExamCard key={card.exam_id} card={card} t={t} locale={locale} onEnter={() => onEnterExam?.(card.exam_id)} onViewFeedback={setFeedbackExamId} />
               ))}
             </div>
           </section>
@@ -298,11 +305,11 @@ export default function StudentHome({ user, onLogout, onEnterExam, cards = null 
           <section>
             <h2 className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide" style={{ color: COLORS.inkMuted }}>
               <CalendarClock className="h-3.5 w-3.5" aria-hidden="true" />
-              Upcoming
+              {t("Upcoming")}
             </h2>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {upcoming.map((card) => (
-                <ExamCard key={card.exam_id} card={card} onEnter={() => onEnterExam?.(card.exam_id)} onViewFeedback={setFeedbackExamId} />
+                <ExamCard key={card.exam_id} card={card} t={t} locale={locale} onEnter={() => onEnterExam?.(card.exam_id)} onViewFeedback={setFeedbackExamId} />
               ))}
             </div>
           </section>
@@ -312,11 +319,11 @@ export default function StudentHome({ user, onLogout, onEnterExam, cards = null 
           <section>
             <h2 className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide" style={{ color: COLORS.inkMuted }}>
               <ClipboardList className="h-3.5 w-3.5" aria-hidden="true" />
-              Completed
+              {t("Completed")}
             </h2>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {done.map((card) => (
-                <ExamCard key={card.exam_id} card={card} onEnter={() => onEnterExam?.(card.exam_id)} onViewFeedback={setFeedbackExamId} />
+                <ExamCard key={card.exam_id} card={card} t={t} locale={locale} onEnter={() => onEnterExam?.(card.exam_id)} onViewFeedback={setFeedbackExamId} />
               ))}
             </div>
           </section>

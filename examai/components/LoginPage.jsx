@@ -4,6 +4,8 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { GraduationCap, Loader2, Eye, EyeOff, AlertCircle } from "lucide-react";
+import { LanguageSelect, useI18n } from "../lib/i18n";
+import PwaRegister from "./PwaRegister";
 
 const ROLE_HOME = {
   Admin: "/admin",
@@ -13,6 +15,7 @@ const ROLE_HOME = {
 
 export default function LoginPage() {
   const router = useRouter();
+  const { t } = useI18n();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -24,7 +27,7 @@ export default function LoginPage() {
     setError("");
 
     if (!email || !password) {
-      setError("Enter both your email and password to continue.");
+      setError(t("Enter both your email and password to continue."));
       return;
     }
 
@@ -38,7 +41,7 @@ export default function LoginPage() {
       const data = await res.json();
 
       if (!res.ok) {
-        setError(data.error || "Invalid email or password.");
+        setError(data.error || t("Invalid email or password."));
         return;
       }
 
@@ -46,14 +49,15 @@ export default function LoginPage() {
       router.push(destination);
       router.refresh();
     } catch {
-      setError("Could not reach the server. Is the backend running?");
+      setError(t("Could not reach the server. Is the backend running?"));
     } finally {
       setIsSubmitting(false);
     }
   }
 
   return (
-    <div className="min-h-screen w-full bg-[#F5F5F5] flex items-center justify-center px-4">
+    <div className="relative min-h-screen w-full bg-[#F5F5F5] flex items-center justify-center px-4 py-8">
+      <div className="absolute right-4 top-4 sm:right-6 sm:top-6"><LanguageSelect /></div>
       <div className="w-full max-w-sm">
         {/* Branding */}
         <div className="flex flex-col items-center mb-6">
@@ -63,18 +67,18 @@ export default function LoginPage() {
           <h1 className="text-xl font-semibold text-[#242424] tracking-tight">
             Exam<span className="text-[#6264A7]">AI</span>
           </h1>
-          <p className="text-xs text-[#616161] mt-1">Proctored examination platform</p>
+          <p className="text-xs text-[#616161] mt-1">{t("Proctored examination platform")}</p>
         </div>
 
         {/* Card */}
         <div className="bg-white border border-[#E1E1E1] rounded-lg shadow-sm p-7">
-          <h2 className="text-sm font-medium text-[#242424] mb-1">Sign in to your account</h2>
-          <p className="text-xs text-[#616161] mb-5">Sign in with your own registered email and password.</p>
+          <h2 className="text-sm font-medium text-[#242424] mb-1">{t("Sign in to your account")}</h2>
+          <p className="text-xs text-[#616161] mb-5">{t("Sign in with your own registered email and password.")}</p>
 
           <form onSubmit={handleSubmit} className="space-y-4" noValidate>
             <div>
               <label htmlFor="email" className="block text-xs font-medium text-[#616161] mb-1.5">
-                Email
+                {t("Email")}
               </label>
               <input
                 id="email"
@@ -89,7 +93,7 @@ export default function LoginPage() {
 
             <div>
               <label htmlFor="password" className="block text-xs font-medium text-[#616161] mb-1.5">
-                Password
+                {t("Password")}
               </label>
               <div className="relative">
                 <input
@@ -115,10 +119,10 @@ export default function LoginPage() {
             <div className="flex items-center justify-between text-xs pt-1">
               <label className="flex items-center gap-2 text-[#616161] cursor-pointer select-none">
                 <input type="checkbox" className="rounded border-[#E1E1E1] text-[#6264A7] focus:ring-[#6264A7]/30" />
-                Remember me
+                {t("Remember me")}
               </label>
               <a href="#" className="text-[#6264A7] hover:underline transition">
-                Forgot password?
+                {t("Forgot password?")}
               </a>
             </div>
 
@@ -137,19 +141,19 @@ export default function LoginPage() {
               {isSubmitting ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  Signing in…
+                  {t("Signing in…")}
                 </>
               ) : (
-                "Sign in"
+                t("Sign in")
               )}
             </button>
           </form>
 
           <div className="mt-5 pt-4 border-t border-[#E1E1E1] text-center">
             <p className="text-xs text-[#616161]">
-              Have an approval code?{" "}
+              {t("Have an approval code?")}{" "}
               <Link href="/register" className="text-[#6264A7] hover:underline">
-                Create an account
+                {t("Create an account")}
               </Link>
             </p>
           </div>
@@ -160,6 +164,7 @@ export default function LoginPage() {
           © {new Date().getFullYear()} ExamAI. Session activity may be monitored for exam integrity.
         </p>
       </div>
+      <div className="absolute bottom-5 left-0 right-0 flex justify-center px-4"><PwaRegister /></div>
     </div>
   );
 }

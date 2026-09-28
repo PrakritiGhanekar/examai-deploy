@@ -27,17 +27,18 @@ import { AlertTriangle, Camera, CameraOff, CheckCircle2, Loader2, MonitorCheck, 
 
 import { COLORS, STATUS } from "../../lib/theme";
 import { Button, Panel } from "../ui/primitives";
+import { useI18n } from "../../lib/i18n";
 
 /** Result of one check, as a tone plus a word. Colour never carries it alone. */
-function toneFor(state) {
-  if (state === "ready") return { ...STATUS.good, key: "good", label: "Ready" };
-  if (state === "checking") return { ...STATUS.info, key: "info", label: "Checking" };
-  if (state === "idle") return { ...STATUS.neutral, key: "neutral", label: "Not checked" };
-  return { ...STATUS.critical, key: "critical", label: "Problem" };
+function toneFor(state, t) {
+  if (state === "ready") return { ...STATUS.good, key: "good", label: t("Ready") };
+  if (state === "checking") return { ...STATUS.info, key: "info", label: t("Checking") };
+  if (state === "idle") return { ...STATUS.neutral, key: "neutral", label: t("Not checked") };
+  return { ...STATUS.critical, key: "critical", label: t("Problem") };
 }
 
-function CheckRow({ icon: Icon, label, state, detail, action }) {
-  const tone = toneFor(state);
+function CheckRow({ icon: Icon, label, state, detail, action, t }) {
+  const tone = toneFor(state, t);
   return (
     <li
       className="flex items-center gap-2 rounded border px-3 py-2"
@@ -67,15 +68,16 @@ function CheckRow({ icon: Icon, label, state, detail, action }) {
 }
 
 export default function SystemCheck({ demo = false }) {
+  const { t } = useI18n();
   const videoRef = useRef(null);
   const streamRef = useRef(null);
 
   const [camera, setCamera] = useState(demo ? "ready" : "idle");
   const [cameraDetail, setCameraDetail] = useState(
-    demo ? "Preview running" : "Turn the camera on to see yourself"
+    demo ? t("Preview running") : t("Turn the camera on to see yourself")
   );
   const [connection, setConnection] = useState(demo ? "ready" : "checking");
-  const [connectionDetail, setConnectionDetail] = useState(demo ? "Connected" : "Measuring…");
+  const [connectionDetail, setConnectionDetail] = useState(demo ? t("Connected") : t("Measuring…"));
 
   // document.fullscreenEnabled is a plain capability read, not a request, so
   // it needs no permission and no user gesture.
@@ -90,7 +92,7 @@ export default function SystemCheck({ demo = false }) {
   const startCamera = useCallback(async () => {
     if (demo) return;
     setCamera("checking");
-    setCameraDetail("Waiting for permission…");
+    setCameraDetail(t("Waiting for permission…"));
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { width: 320, height: 240, facingMode: "user" },
@@ -107,7 +109,7 @@ export default function SystemCheck({ demo = false }) {
       setCameraDetail(
         track?.label
           ? `${track.label}${settings.width ? ` · ${settings.width}×${settings.height}` : ""}`
-          : "Camera working"
+          : t("Camera working")
       );
     } catch (error) {
       stopCamera();
@@ -115,16 +117,16 @@ export default function SystemCheck({ demo = false }) {
       // The three failures a candidate can actually act on are told apart,
       // because "camera failed" leaves them with nothing to do.
       if (error?.name === "NotAllowedError") {
-        setCameraDetail("Permission refused — allow camera access in your browser's site settings");
+        setCameraDetail(t("Permission refused — allow camera access in your browser's site settings"));
       } else if (error?.name === "NotFoundError" || error?.name === "OverconstrainedError") {
-        setCameraDetail("No camera found — connect one before starting a proctored exam");
+        setCameraDetail(t("No camera found — connect one before starting a proctored exam"));
       } else if (error?.name === "NotReadableError") {
-        setCameraDetail("The camera is in use by another app — close it and try again");
+        setCameraDetail(t("The camera is in use by another app — close it and try again"));
       } else {
-        setCameraDetail("The camera could not be started");
+        setCameraDetail(t("The camera could not be started"));
       }
     }
-  }, [demo, stopCamera]);
+  }, [demo, stopCamera, t]);
 
   // Start on our own only if permission is already granted, so opening this
   // page never raises a prompt the student did not ask for.
@@ -179,32 +181,32 @@ export default function SystemCheck({ demo = false }) {
         const ms = Math.round(performance.now() - started);
         if (!res.ok) {
           setConnection("problem");
-          setConnectionDetail("Signed out — reload the page");
+          setConnectionDetail(t("Signed out — reload the page"));
           return;
         }
         setConnection("ready");
-        setConnectionDetail(ms > 800 ? `Slow — ${ms}ms to the server` : `${ms}ms to the server`);
+        setConnectionDetail(ms > 800 ? t("Slow — {ms}ms to the server", { ms }) : t("{ms}ms to the server", { ms }));
       })
       .catch(() => {
         if (cancelled) return;
         setConnection("problem");
-        setConnectionDetail("Cannot reach the server");
+        setConnectionDetail(t("Cannot reach the server"));
       });
 
     return () => {
       cancelled = true;
     };
-  }, [demo]);
+  }, [demo, t]);
 
   const allReady = camera === "ready" && fullscreen === "ready" && connection === "ready";
 
   return (
     <Panel
-      title="Before you start"
+      title={t("Before you start")}
       subtitle={
         allReady
-          ? "Everything checks out — you are ready to sit a proctored exam"
-          : "Check these before starting a proctored exam"
+          ? t("Everything checks out — you are ready to sit a proctored exam")
+          : t("Check these before starting a proctored exam")
       }
     >
       <div className="grid gap-3 sm:grid-cols-[minmax(0,200px)_minmax(0,1fr)]">
@@ -218,7 +220,7 @@ export default function SystemCheck({ demo = false }) {
               <div className="flex h-full w-full items-center justify-center">
                 <div className="text-center">
                   <Camera className="mx-auto h-6 w-6 text-white/40" aria-hidden="true" />
-                  <p className="mt-1 text-[10px] text-white/50">Camera preview</p>
+                  <p className="mt-1 text-[10px] text-white/50">{t("Camera preview")}</p>
                 </div>
               </div>
             ) : (
@@ -241,7 +243,7 @@ export default function SystemCheck({ demo = false }) {
                         <CameraOff className="mx-auto h-6 w-6 text-white/40" aria-hidden="true" />
                       )}
                       <p className="mt-1.5 text-[10px] text-white/60">
-                        {camera === "checking" ? "Starting…" : "Camera off"}
+                        {camera === "checking" ? t("Starting…") : t("Camera off")}
                       </p>
                     </div>
                   </div>
@@ -259,11 +261,11 @@ export default function SystemCheck({ demo = false }) {
             >
               {camera === "ready" ? (
                 <>
-                  <CameraOff className="h-3.5 w-3.5" /> Turn camera off
+                  <CameraOff className="h-3.5 w-3.5" /> {t("Turn camera off")}
                 </>
               ) : (
                 <>
-                  <Camera className="h-3.5 w-3.5" /> Turn camera on
+                  <Camera className="h-3.5 w-3.5" /> {t("Turn camera on")}
                 </>
               )}
             </Button>
@@ -273,18 +275,19 @@ export default function SystemCheck({ demo = false }) {
         {/* ---- the checks ---- */}
         <div>
           <ul className="space-y-2">
-            <CheckRow icon={Camera} label="Camera" state={camera} detail={cameraDetail} />
+            <CheckRow icon={Camera} label={t("Camera")} state={camera} detail={cameraDetail} t={t} />
             <CheckRow
               icon={MonitorCheck}
-              label="Fullscreen"
+              label={t("Fullscreen")}
               state={fullscreen}
+              t={t}
               detail={
                 fullscreen === "ready"
-                  ? "This browser can enter fullscreen"
-                  : "This browser blocks fullscreen — a proctored exam needs it"
+                  ? t("This browser can enter fullscreen")
+                  : t("This browser blocks fullscreen — a proctored exam needs it")
               }
             />
-            <CheckRow icon={Wifi} label="Connection" state={connection} detail={connectionDetail} />
+            <CheckRow icon={Wifi} label={t("Connection")} state={connection} detail={connectionDetail} t={t} />
           </ul>
 
           <div
@@ -293,10 +296,7 @@ export default function SystemCheck({ demo = false }) {
           >
             <Camera className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>
-              During a proctored exam your camera is analysed on this device to check you are present
-              and alone. No video is uploaded — only the resulting flags. Leaving the exam window or
-              another face appearing counts as a violation, and three violations submit your paper
-              automatically.
+              {t("During a proctored exam your camera is analysed on this device to check you are present and alone. No video is uploaded — only the resulting flags. Leaving the exam window or another face appearing counts as a violation, and three violations submit your paper automatically.")}
             </span>
           </div>
         </div>

@@ -40,6 +40,7 @@ import { PROCTOR_STATUS } from "../../lib/mockData";
 import { COLORS, STATUS, formatClock } from "../../lib/theme";
 import { useProctorSession } from "../../lib/proctoring/useProctorSession";
 import { Badge, Button } from "../ui/primitives";
+import { useI18n } from "../../lib/i18n";
 
 /** Two-stage countdown: amber gives notice, red means immediate action. */
 const WARNING_SECONDS = 600;
@@ -52,7 +53,7 @@ const ACCEPTED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 // On lg+ it is replaced by the full WebcamMonitor in the sidebar.
 // ---------------------------------------------------------------------------
 
-function CameraStrip({ status, demo }) {
+function CameraStrip({ status, demo, t }) {
   const faceOk = status.facePresent && status.faceCount === 1;
   const allOk = faceOk && status.gazeOnScreen && status.connected;
 
@@ -103,54 +104,54 @@ function CameraStrip({ status, demo }) {
           style={{ backgroundColor: faceOk ? STATUS.good.bg : STATUS.warning.bg, color: faceOk ? STATUS.good.text : STATUS.warning.text }}
         >
           {status.faceCount > 1 ? <Users className="h-2.5 w-2.5" /> : <ScanFace className="h-2.5 w-2.5" />}
-          {faceOk ? "Face OK" : status.faceCount > 1 ? `${status.faceCount} faces` : "No face"}
+          {faceOk ? t("Face OK") : status.faceCount > 1 ? t("{count} faces", { count: status.faceCount }) : t("No face")}
         </span>
         <span
           className="flex items-center gap-0.5 rounded px-1.5 py-0.5"
           style={{ backgroundColor: status.gazeOnScreen ? STATUS.good.bg : STATUS.warning.bg, color: status.gazeOnScreen ? STATUS.good.text : STATUS.warning.text }}
         >
           <Eye className="h-2.5 w-2.5" />
-          {status.gazeOnScreen ? "Gaze OK" : "Look at screen"}
+          {status.gazeOnScreen ? t("Gaze OK") : t("Look at screen")}
         </span>
         <span
           className="flex items-center gap-0.5 rounded px-1.5 py-0.5"
           style={{ backgroundColor: status.connected ? STATUS.good.bg : STATUS.warning.bg, color: status.connected ? STATUS.good.text : STATUS.warning.text }}
         >
           <ShieldCheck className="h-2.5 w-2.5" />
-          {status.connected ? "Monitored" : "Reconnecting…"}
+          {status.connected ? t("Monitored") : t("Reconnecting…")}
         </span>
       </div>
 
       <span className="ml-auto shrink-0 text-[9px] font-medium" style={{ color: STATUS.critical.text }}>
-        ● Recording
+        ● {t("Recording")}
       </span>
     </div>
   );
 }
 
 
-function WebcamMonitor({ videoRef, status, demo }) {
+function WebcamMonitor({ videoRef, status, demo, t }) {
   const tags = [
     {
       key: "face",
       ok: status.facePresent && status.faceCount === 1,
       icon: status.faceCount > 1 ? Users : ScanFace,
-      okLabel: "Face verified",
-      badLabel: status.faceCount > 1 ? `${status.faceCount} faces in frame` : "Face not detected",
+      okLabel: t("Face verified"),
+      badLabel: status.faceCount > 1 ? t("{count} faces in frame", { count: status.faceCount }) : t("Face not detected"),
     },
     {
       key: "gaze",
       ok: status.gazeOnScreen,
       icon: Eye,
-      okLabel: "Gaze tracking active",
-      badLabel: "Looking away from screen",
+      okLabel: t("Gaze tracking active"),
+      badLabel: t("Looking away from screen"),
     },
     {
       key: "link",
       ok: status.connected,
       icon: status.connected ? ShieldCheck : WifiOff,
-      okLabel: "Monitoring linked",
-      badLabel: "Reconnecting…",
+      okLabel: t("Monitoring linked"),
+      badLabel: t("Reconnecting…"),
     },
   ];
 
@@ -163,7 +164,7 @@ function WebcamMonitor({ videoRef, status, demo }) {
           <div className="flex h-full w-full items-center justify-center">
             <div className="text-center">
               <Camera className="mx-auto h-7 w-7 text-white/40" aria-hidden="true" />
-              <p className="mt-1.5 text-[10px] text-white/50">Camera feed</p>
+              <p className="mt-1.5 text-[10px] text-white/50">{t("Camera feed")}</p>
             </div>
           </div>
         ) : (
@@ -172,13 +173,13 @@ function WebcamMonitor({ videoRef, status, demo }) {
             muted
             playsInline
             className="h-full w-full scale-x-[-1] object-cover"
-            aria-label="Your webcam feed"
+            aria-label={t("Your webcam feed")}
           />
         )}
 
         <span className="absolute left-2 top-2 flex items-center gap-1 rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-medium text-white">
           <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-[#FF5252]" aria-hidden="true" />
-          Recording flags
+          {t("Recording flags")}
         </span>
 
         {!status.visionReady && !demo && (
@@ -186,12 +187,12 @@ function WebcamMonitor({ videoRef, status, demo }) {
             {status.error ? (
               <>
                 <AlertTriangle className="h-2.5 w-2.5 text-[#FF5252]" aria-hidden="true" />
-                <span className="text-[#FF5252]">Camera Error</span>
+                <span className="text-[#FF5252]">{t("Camera Error")}</span>
               </>
             ) : (
               <>
                 <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
-                Starting
+                {t("Starting…")}
               </>
             )}
           </span>
@@ -215,7 +216,7 @@ function WebcamMonitor({ videoRef, status, demo }) {
       </ul>
 
       <p className="border-t px-2 py-1.5 text-[9px] leading-snug" style={{ borderColor: COLORS.border, color: COLORS.inkFaint }}>
-        Analysis runs on this device. No video is uploaded — only the resulting flags.
+        {t("Analysis runs on this device. No video is uploaded — only the resulting flags.")}
       </p>
     </div>
   );
@@ -226,6 +227,7 @@ function WebcamMonitor({ videoRef, status, demo }) {
 // ---------------------------------------------------------------------------
 
 function QuestionBody({
+  t,
   question,
   answer,
   onAnswer,
@@ -339,7 +341,7 @@ function QuestionBody({
               style={{ borderColor: COLORS.border }}
             />
             <p className="mt-2 text-xs font-medium">
-              {pendingImage ? "Check the image before uploading" : "Your working has been uploaded"}
+              {pendingImage ? t("Check the image before uploading") : t("Your working has been uploaded")}
             </p>
             <p className="mt-0.5 text-[11px]" style={{ color: COLORS.inkMuted }}>
               {pendingImage
@@ -351,7 +353,7 @@ function QuestionBody({
           <>
             <ImageIcon className="h-7 w-7" style={{ color: COLORS.inkFaint }} aria-hidden="true" />
             <p className="mt-2 text-xs font-medium">
-              {dragging ? "Drop the image here" : "Photograph your working or drag an image here"}
+              {dragging ? t("Drop the image here") : t("Photograph your working or drag an image here")}
             </p>
             <p className="mt-0.5 text-[11px]" style={{ color: COLORS.inkMuted }}>
               JPEG, PNG or WEBP · up to 8 MB
@@ -363,7 +365,7 @@ function QuestionBody({
             <div className="h-1.5 overflow-hidden rounded-full bg-white">
               <div className="h-full rounded-full bg-[#6264A7] transition-[width]" style={{ width: `${uploadProgress}%` }} />
             </div>
-            <p className="mt-1 text-[10px]" style={{ color: COLORS.inkMuted }}>Uploading… {uploadProgress}%</p>
+            <p className="mt-1 text-[10px]" style={{ color: COLORS.inkMuted }}>{t("Uploading…")} {uploadProgress}%</p>
           </div>
         )}
         <div className="mt-3 flex flex-wrap justify-center gap-2">
@@ -371,24 +373,24 @@ function QuestionBody({
             <>
               <Button variant="primary" disabled={uploading} onClick={() => onUpload?.(pendingImage.file)}>
                 {uploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
-                {uploading ? "Uploading…" : uploaded ? "Upload replacement" : "Upload answer"}
+                {uploading ? t("Uploading…") : uploaded ? t("Upload replacement") : t("Upload answer")}
               </Button>
               <Button variant="secondary" disabled={uploading} onClick={onCancelImage}>
-                <X className="h-3.5 w-3.5" /> Cancel selection
+                <X className="h-3.5 w-3.5" /> {t("Cancel selection")}
               </Button>
             </>
           ) : (
             <>
               <Button variant="secondary" disabled={uploading || removingImage} onClick={() => fileInputRef?.current?.click()}>
-                <Upload className="h-3.5 w-3.5" /> {uploaded ? "Choose replacement" : "Choose image"}
+                <Upload className="h-3.5 w-3.5" /> {uploaded ? t("Choose replacement") : t("Choose image")}
               </Button>
               <Button variant="secondary" disabled={uploading || removingImage} onClick={() => cameraInputRef?.current?.click()}>
-                <Camera className="h-3.5 w-3.5" /> Use camera
+                <Camera className="h-3.5 w-3.5" /> {t("Use camera")}
               </Button>
               {uploaded && (
                 <Button variant="secondary" disabled={removingImage} onClick={onRemoveImage}>
                   {removingImage ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
-                  {removingImage ? "Removing…" : "Remove"}
+                  {removingImage ? t("Removing…") : t("Remove")}
                 </Button>
               )}
             </>
@@ -404,7 +406,7 @@ function QuestionBody({
         rows={question.question_type === "long_answer" ? 12 : 4}
         value={answer?.text_answer || ""}
         onChange={(event) => onAnswer({ text_answer: event.target.value })}
-        placeholder="Type your answer…"
+        placeholder={t("Type your answer…")}
         className="w-full resize-y rounded border px-3 py-2.5 text-sm leading-relaxed outline-none focus:border-[#6264A7]"
         style={{ borderColor: overLimit ? STATUS.critical.border : COLORS.borderStrong }}
       />
@@ -413,8 +415,8 @@ function QuestionBody({
           className="mt-1 text-right text-[11px] tabular-nums"
           style={{ color: overLimit ? STATUS.critical.text : COLORS.inkFaint }}
         >
-          {words} / {question.word_limit} words
-          {overLimit && " — over the limit, this will not save"}
+          {words} / {question.word_limit} {t("words")}
+          {overLimit && ` — ${t("over the limit, this will not save")}`}
         </p>
       )}
     </div>
@@ -431,6 +433,7 @@ function QuestionBody({
  * mount, and never on a re-render.
  */
 export default function ProctoredExam({ examId = 41, demo = true, paper: fixture = null, onExit }) {
+  const { t } = useI18n();
   const [paper, setPaper] = useState(fixture);
   const [socketToken, setSocketToken] = useState(null);
   const [loadError, setLoadError] = useState(null);
@@ -598,7 +601,7 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
   const clockTone = urgent ? STATUS.critical : clockWarning ? STATUS.warning : null;
   const displayedWarning = violationModal || (
     liveStatus.message && liveStatus.message !== dismissedServerWarning
-      ? { type: "server", title: "Proctoring warning", body: liveStatus.message }
+      ? { type: "server", title: t("Proctoring warning"), body: liveStatus.message }
       : null
   );
 
@@ -736,8 +739,8 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
 
       setViolationModal({
         type: "restricted_action",
-        title: "Action blocked during the exam",
-        body: `${action} is disabled while the examination is in progress. This attempt has been recorded for the examiner.`,
+        title: t("Action blocked during the exam"),
+        body: t("{action} is disabled while the examination is in progress. This attempt has been recorded for the examiner.", { action }),
       });
 
       if (!demo) {
@@ -774,7 +777,7 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
     };
     Object.entries(handlers).forEach(([name, handler]) => document.addEventListener(name, handler));
     return () => Object.entries(handlers).forEach(([name, handler]) => document.removeEventListener(name, handler));
-  }, [paper, demo, examId]);
+  }, [paper, demo, examId, t]);
 
   const uploadImage = (questionId, file) => {
     if (!file) return;
@@ -906,10 +909,10 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
       <div className="flex min-h-screen items-center justify-center px-4" style={{ backgroundColor: COLORS.canvas }}>
         <div className="max-w-sm rounded-lg border bg-white p-6 text-center" style={{ borderColor: STATUS.critical.border }}>
           <AlertTriangle className="mx-auto h-7 w-7" style={{ color: STATUS.critical.text }} aria-hidden="true" />
-          <h1 className="mt-2 text-sm font-semibold">This exam could not be opened</h1>
+          <h1 className="mt-2 text-sm font-semibold">{t("This exam could not be opened")}</h1>
           <p className="mt-1.5 text-xs" style={{ color: COLORS.inkMuted }}>{loadError}</p>
           <Button variant="secondary" className="mt-3" onClick={onExit}>
-            Back to my exams
+            {t("Back to my exams")}
           </Button>
         </div>
       </div>
@@ -921,7 +924,7 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
       <div className="flex min-h-screen items-center justify-center" style={{ backgroundColor: COLORS.canvas }}>
         <div className="flex items-center gap-2 text-xs" style={{ color: COLORS.inkMuted }}>
           <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-          Opening your paper…
+          {t("Loading exam…")}
         </div>
       </div>
     );
@@ -931,31 +934,31 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
     <div className="flex min-h-screen flex-col" style={{ backgroundColor: COLORS.canvas, color: COLORS.ink }}>
       {/* ---------- locked header ---------- */}
       <header className="sticky top-0 z-20 border-b bg-white" style={{ borderColor: COLORS.border }}>
-        <div className="flex items-center justify-between gap-4 px-4 py-2.5">
+        <div className="flex items-center justify-between gap-2 px-3 py-2.5 sm:gap-4 sm:px-4">
           <div className="flex min-w-0 items-center gap-2.5">
             <Lock className="h-4 w-4 shrink-0" style={{ color: COLORS.accent }} aria-hidden="true" />
             <div className="min-w-0">
               <p className="truncate text-sm font-semibold leading-tight">{paper.title}</p>
               <p className="text-[11px] leading-tight" style={{ color: COLORS.inkMuted }}>
-                {paper.subject} · {paper.questions.length} questions
+                {paper.subject} · {t("{count} questions · {minutes} min", { count: paper.questions.length, minutes: Math.max(1, Math.ceil((paper.seconds_remaining || 60) / 60)) })}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-3">
             <span className="hidden items-center gap-1.5 text-[11px] sm:flex" style={{ color: COLORS.inkMuted }}>
               {saveState === "saving" ? (
                 <>
-                  <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" /> Saving…
+                  <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" /> {t("Saving…")}
                 </>
               ) : saveState === "error" ? (
                 <>
                   <AlertTriangle className="h-3 w-3" style={{ color: STATUS.critical.text }} aria-hidden="true" />
-                  <span style={{ color: STATUS.critical.text }}>Not saved</span>
+                  <span style={{ color: STATUS.critical.text }}>{t("Not saved")}</span>
                 </>
               ) : (
                 <>
-                  <CheckCircle2 className="h-3 w-3" style={{ color: STATUS.good.text }} aria-hidden="true" /> All answers saved
+                  <CheckCircle2 className="h-3 w-3" style={{ color: STATUS.good.text }} aria-hidden="true" /> {t("All answers saved")}
                 </>
               )}
             </span>
@@ -977,10 +980,10 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
             </div>
 
             <Button variant="secondary" onClick={requestFullscreen} className="hidden sm:inline-flex">
-              <Maximize className="h-3.5 w-3.5" /> Fullscreen
+              <Maximize className="h-3.5 w-3.5" /> {t("Fullscreen")}
             </Button>
-            <Button variant="primary" onClick={() => setConfirming(true)}>
-              <Send className="h-3.5 w-3.5" /> Submit
+            <Button variant="primary" onClick={() => setConfirming(true)} className="min-h-10 px-3 sm:px-4">
+              <Send className="h-3.5 w-3.5" /> <span className="hidden sm:inline">{t("Submit")}</span>
             </Button>
           </div>
         </div>
@@ -1002,13 +1005,13 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
       </header>
 
       {/* The always-visible camera strip for smaller screens (hidden on lg where the sidebar takes over) */}
-      <CameraStrip status={liveStatus} demo={demo} />
+      <CameraStrip status={liveStatus} demo={demo} t={t} />
 
       {/* Compact question navigation for phones and tablets. */}
       <div className="border-b bg-white px-3 py-2 lg:hidden" style={{ borderColor: COLORS.border }}>
         <div className="mb-2 flex items-center justify-between gap-2">
           <label className="text-[10px] font-medium" style={{ color: COLORS.inkMuted }} htmlFor="mobile-question-filter">
-            Question view
+              {t("Question view")}
           </label>
           <select
             id="mobile-question-filter"
@@ -1017,10 +1020,10 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
             className="rounded border bg-white px-2 py-1 text-[10px]"
             style={{ borderColor: COLORS.borderStrong }}
           >
-            <option value="all">All ({paper.questions.length})</option>
-            <option value="answered">Answered ({answered.size})</option>
-            <option value="unanswered">Unanswered ({paper.questions.length - answered.size})</option>
-            <option value="flagged">Flagged ({flagged.size})</option>
+            <option value="all">{t("All")} ({paper.questions.length})</option>
+            <option value="answered">{t("Answered")} ({answered.size})</option>
+            <option value="unanswered">{t("Unanswered")} ({paper.questions.length - answered.size})</option>
+            <option value="flagged">{t("Flagged")} ({flagged.size})</option>
           </select>
         </div>
         <div className="flex gap-1.5 overflow-x-auto pb-1">
@@ -1048,7 +1051,7 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
             );
           })}
           {navigatorQuestions.length === 0 && (
-            <span className="text-[10px]" style={{ color: COLORS.inkFaint }}>No questions in this view.</span>
+            <span className="text-[10px]" style={{ color: COLORS.inkFaint }}>{t("No questions in this view.")}</span>
           )}
         </div>
       </div>
@@ -1072,27 +1075,27 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
                   else setDismissedServerWarning(liveStatus.message);
                 }}
               >
-                I understand
+                {t("I understand")}
               </Button>
             </div>
           </div>
         </div>
       )}
 
-      <div className="mx-auto flex w-full max-w-[1280px] flex-1 gap-4 px-4 py-4">
+      <div className="mx-auto flex w-full max-w-[1280px] flex-1 gap-4 px-2 py-2 sm:px-4 sm:py-4">
         {/* ---------- navigator ---------- */}
         <nav className="hidden w-[176px] shrink-0 lg:block">
           <div className="sticky top-[76px] space-y-3">
             <div className="rounded-lg border bg-white p-3" style={{ borderColor: COLORS.border }}>
               <p className="mb-2 text-[11px] font-medium" style={{ color: COLORS.inkMuted }}>
-                Questions
+                {t("Questions")}
               </p>
               <div className="mb-2 grid grid-cols-2 gap-1">
                 {[
-                  ["all", "All", paper.questions.length],
-                  ["answered", "Answered", answered.size],
-                  ["unanswered", "Unanswered", paper.questions.length - answered.size],
-                  ["flagged", "Flagged", flagged.size],
+                  ["all", t("All"), paper.questions.length],
+                  ["answered", t("Answered"), answered.size],
+                  ["unanswered", t("Unanswered"), paper.questions.length - answered.size],
+                  ["flagged", t("Flagged"), flagged.size],
                 ].map(([key, label, count]) => {
                   const active = navigatorFilter === key;
                   return (
@@ -1138,7 +1141,7 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
               </div>
               {navigatorQuestions.length === 0 && (
                 <p className="rounded bg-[#FAFAFA] px-2 py-2 text-center text-[10px]" style={{ color: COLORS.inkFaint }}>
-                  No questions in this view.
+                  {t("No questions in this view.")}
                 </p>
               )}
               <p className="mt-2.5 text-[11px] tabular-nums" style={{ color: COLORS.inkMuted }}>
@@ -1146,7 +1149,7 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
               </p>
             </div>
 
-            <WebcamMonitor videoRef={videoRef} status={liveStatus} demo={demo} />
+            <WebcamMonitor videoRef={videoRef} status={liveStatus} demo={demo} t={t} />
           </div>
         </nav>
 
@@ -1154,30 +1157,30 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
         <main className="min-w-0 flex-1">
           <div className="rounded-lg border bg-white" style={{ borderColor: COLORS.border }}>
             <header
-              className="flex items-start justify-between gap-3 border-b px-5 py-3"
+              className="flex items-start justify-between gap-2 border-b px-3 py-3 sm:gap-3 sm:px-5"
               style={{ borderColor: COLORS.border }}
             >
               <div>
                 <p className="text-[11px]" style={{ color: COLORS.inkMuted }}>
-                  Question {index + 1} of {paper.questions.length}
+                  {t("Question {n}", { n: index + 1 })} {t("of {total}", { total: paper.questions.length })}
                 </p>
                 <div className="mt-1 flex flex-wrap items-center gap-1.5">
                   <Badge tone={{ ...STATUS.neutral, key: "neutral" }} icon={false}>
-                    {question.question_type.replace(/_/g, " ")}
+                    {t(({ mcq: "Multiple choice", multi_select: "Multi-select", short_answer: "Short answer", long_answer: "Long answer", image_upload: "Handwritten upload" })[question.question_type] || question.question_type.replace(/_/g, " "))}
                   </Badge>
                   <span className="text-[11px] tabular-nums" style={{ color: COLORS.inkMuted }}>
-                    {question.max_marks} marks
+                    {question.max_marks} {t("marks")}
                   </span>
                   {question.negative_marks > 0 && (
                     <Badge tone={{ ...STATUS.warning, key: "warning" }}>
-                      −{question.negative_marks} if wrong
+                      −{question.negative_marks} {t("if wrong")}
                     </Badge>
                   )}
                 </div>
               </div>
               <div className="flex flex-wrap items-center justify-end gap-2">
                 {answered.has(question.id) && (
-                  <Badge tone={{ ...STATUS.good, key: "good" }}>Answered</Badge>
+                  <Badge tone={{ ...STATUS.good, key: "good" }}>{t("Answered")}</Badge>
                 )}
                 <Button
                   variant="secondary"
@@ -1186,12 +1189,12 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
                   aria-pressed={flagged.has(question.id)}
                 >
                   <Flag className="h-3.5 w-3.5" />
-                  {flagged.has(question.id) ? "Remove flag" : "Flag for review"}
+                  {flagged.has(question.id) ? t("Remove flag") : t("Mark for review")}
                 </Button>
               </div>
             </header>
 
-            <div className="px-5 py-4">
+            <div className="px-3 py-4 sm:px-5">
               <p className="mb-4 text-sm leading-relaxed">{question.prompt}</p>
 
               {/* Some questions ask about a diagram, circuit or code extract
@@ -1210,6 +1213,7 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
                 />
               )}
               <QuestionBody
+                t={t}
                 question={question}
                 answer={answers[question.id]}
                 onAnswer={recordAnswer}
@@ -1227,21 +1231,21 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
             </div>
 
             <footer
-              className="flex items-center justify-between gap-3 border-t px-5 py-3"
+              className="flex items-center justify-between gap-2 border-t px-3 py-3 sm:gap-3 sm:px-5"
               style={{ borderColor: COLORS.border }}
             >
               <Button variant="secondary" disabled={index === 0} onClick={() => setIndex((i) => i - 1)}>
-                Previous
+                {t("Previous")}
               </Button>
               <span className="text-[11px]" style={{ color: COLORS.inkFaint }}>
-                Answers save as you type
+                <span className="hidden text-[11px] sm:inline">{t("Answers save as you type")}</span>
               </span>
               <Button
                 variant="secondary"
                 disabled={index === paper.questions.length - 1}
                 onClick={() => setIndex((i) => i + 1)}
               >
-                Next
+                {t("Next")}
               </Button>
             </footer>
           </div>
@@ -1252,11 +1256,9 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
       {confirming && (
         <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/35 px-4">
           <div className="w-full max-w-md rounded-lg bg-white p-5 shadow-xl" role="dialog" aria-modal="true">
-            <h2 className="text-sm font-semibold">Submit your paper?</h2>
+            <h2 className="text-sm font-semibold">{t("Submit your paper?")}</h2>
             <p className="mt-1.5 text-xs leading-relaxed" style={{ color: COLORS.inkMuted }}>
-              You have answered <strong>{answered.size} of {paper.questions.length}</strong> questions with{" "}
-              <strong>{formatClock(seconds)}</strong> remaining. Once submitted you cannot return to this
-              paper.
+              {t("You have answered {answered} of {total} questions with {time} remaining. Once submitted you cannot return to this paper.", { answered: answered.size, total: paper.questions.length, time: formatClock(seconds) })}
             </p>
 
             {answered.size < paper.questions.length && (
@@ -1266,25 +1268,23 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
               >
                 <Flag className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>
-                  {paper.questions.length - answered.size} question
-                  {paper.questions.length - answered.size === 1 ? " is" : "s are"} unanswered. Unanswered
-                  questions score zero and are never penalised.
+                  {t("{count} questions are still unanswered.", { count: paper.questions.length - answered.size })} {t("Unanswered questions score zero and are never penalised.")}
                 </span>
               </div>
             )}
 
             <div className="mt-4 flex justify-end gap-2">
               <Button variant="secondary" onClick={() => setConfirming(false)}>
-                Keep working
+                {t("Keep working")}
               </Button>
               <Button variant="primary" onClick={submitPaper} disabled={submitting}>
                 {submitting ? (
                   <>
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" /> Submitting…
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" /> {t("Submitting…")}
                   </>
                 ) : (
                   <>
-                    <Send className="h-3.5 w-3.5" /> Submit paper
+                    <Send className="h-3.5 w-3.5" /> {t("Submit paper")}
                   </>
                 )}
               </Button>
@@ -1299,16 +1299,16 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4">
           <div className="max-w-md rounded-lg bg-white p-6 text-center">
             <ShieldAlert className="mx-auto h-9 w-9" style={{ color: STATUS.critical.text }} aria-hidden="true" />
-            <h2 className="mt-3 text-sm font-semibold">Your exam has been submitted</h2>
+            <h2 className="mt-3 text-sm font-semibold">{t("Your exam has been submitted")}</h2>
             <p className="mt-1.5 text-xs leading-relaxed" style={{ color: COLORS.inkMuted }}>
               {liveStatus.terminationMessage ||
-                `This sitting was ended automatically. Your answers have been saved and will be marked.`}
+                t("This sitting was ended automatically. Your answers have been saved and will be marked.")}
             </p>
             <p className="mt-2 text-[11px]" style={{ color: COLORS.inkFaint }}>
-              An examiner will review the proctoring log alongside your paper.
+              {t("An examiner will review the proctoring log alongside your paper.")}
             </p>
             <Button variant="primary" className="mt-4" onClick={onExit}>
-              Back to my exams
+              {t("Back to my exams")}
             </Button>
           </div>
         </div>
@@ -1320,9 +1320,9 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 px-4">
           <div className="max-w-sm rounded-lg bg-white p-6 text-center">
             <AlertTriangle className="mx-auto h-8 w-8" style={{ color: STATUS.critical.text }} aria-hidden="true" />
-            <h2 className="mt-2 text-sm font-semibold">This exam was opened elsewhere</h2>
+            <h2 className="mt-2 text-sm font-semibold">{t("This exam was opened elsewhere")}</h2>
             <p className="mt-1.5 text-xs" style={{ color: COLORS.inkMuted }}>
-              Your sitting is now running in another window. Close this one and continue there.
+              {t("Another active session is using this exam. This session is locked to protect your attempt.")}
             </p>
           </div>
         </div>
