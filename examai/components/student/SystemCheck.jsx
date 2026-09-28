@@ -39,6 +39,10 @@ function toneFor(state, t) {
 
 function CheckRow({ icon: Icon, label, state, detail, action, t }) {
   const tone = toneFor(state, t);
+  const latency = detail.match(/^(Slow — )?(\d+)ms to the server$/);
+  const translatedDetail = latency
+    ? t(latency[1] ? "Slow — {ms}ms to the server" : "{ms}ms to the server", { ms: latency[2] })
+    : t(detail);
   return (
     <li
       className="flex items-center gap-2 rounded border px-3 py-2"
@@ -51,7 +55,7 @@ function CheckRow({ icon: Icon, label, state, detail, action, t }) {
         </span>
         {detail && (
           <span className="block text-[10px]" style={{ color: tone.text, opacity: 0.85 }}>
-            {detail}
+          {translatedDetail}
           </span>
         )}
       </span>
@@ -74,10 +78,10 @@ export default function SystemCheck({ demo = false }) {
 
   const [camera, setCamera] = useState(demo ? "ready" : "idle");
   const [cameraDetail, setCameraDetail] = useState(
-    demo ? t("Preview running") : t("Turn the camera on to see yourself")
+    demo ? "Preview running" : "Turn the camera on to see yourself"
   );
   const [connection, setConnection] = useState(demo ? "ready" : "checking");
-  const [connectionDetail, setConnectionDetail] = useState(demo ? t("Connected") : t("Measuring…"));
+  const [connectionDetail, setConnectionDetail] = useState(demo ? "Connected" : "Measuring…");
 
   // document.fullscreenEnabled is a plain capability read, not a request, so
   // it needs no permission and no user gesture.
@@ -92,7 +96,7 @@ export default function SystemCheck({ demo = false }) {
   const startCamera = useCallback(async () => {
     if (demo) return;
     setCamera("checking");
-    setCameraDetail(t("Waiting for permission…"));
+    setCameraDetail("Waiting for permission…");
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { width: 320, height: 240, facingMode: "user" },
@@ -109,7 +113,7 @@ export default function SystemCheck({ demo = false }) {
       setCameraDetail(
         track?.label
           ? `${track.label}${settings.width ? ` · ${settings.width}×${settings.height}` : ""}`
-          : t("Camera working")
+          : "Camera working"
       );
     } catch (error) {
       stopCamera();
@@ -117,16 +121,16 @@ export default function SystemCheck({ demo = false }) {
       // The three failures a candidate can actually act on are told apart,
       // because "camera failed" leaves them with nothing to do.
       if (error?.name === "NotAllowedError") {
-        setCameraDetail(t("Permission refused — allow camera access in your browser's site settings"));
+        setCameraDetail("Permission refused — allow camera access in your browser's site settings");
       } else if (error?.name === "NotFoundError" || error?.name === "OverconstrainedError") {
-        setCameraDetail(t("No camera found — connect one before starting a proctored exam"));
+        setCameraDetail("No camera found — connect one before starting a proctored exam");
       } else if (error?.name === "NotReadableError") {
-        setCameraDetail(t("The camera is in use by another app — close it and try again"));
+        setCameraDetail("The camera is in use by another app — close it and try again");
       } else {
-        setCameraDetail(t("The camera could not be started"));
+        setCameraDetail("The camera could not be started");
       }
     }
-  }, [demo, stopCamera, t]);
+  }, [demo, stopCamera]);
 
   // Start on our own only if permission is already granted, so opening this
   // page never raises a prompt the student did not ask for.
@@ -181,16 +185,16 @@ export default function SystemCheck({ demo = false }) {
         const ms = Math.round(performance.now() - started);
         if (!res.ok) {
           setConnection("problem");
-          setConnectionDetail(t("Signed out — reload the page"));
+          setConnectionDetail("Signed out — reload the page");
           return;
         }
         setConnection("ready");
-        setConnectionDetail(ms > 800 ? t("Slow — {ms}ms to the server", { ms }) : t("{ms}ms to the server", { ms }));
+        setConnectionDetail(ms > 800 ? `Slow — ${ms}ms to the server` : `${ms}ms to the server`);
       })
       .catch(() => {
         if (cancelled) return;
         setConnection("problem");
-        setConnectionDetail(t("Cannot reach the server"));
+        setConnectionDetail("Cannot reach the server");
       });
 
     return () => {
@@ -213,7 +217,7 @@ export default function SystemCheck({ demo = false }) {
         {/* ---- the preview ---- */}
         <div>
           <div
-            className="relative aspect-[4/3] overflow-hidden rounded border"
+            className="relative h-40 overflow-hidden rounded border sm:aspect-[4/3] sm:h-auto"
             style={{ borderColor: COLORS.border, backgroundColor: "#1A1A1A" }}
           >
             {demo ? (

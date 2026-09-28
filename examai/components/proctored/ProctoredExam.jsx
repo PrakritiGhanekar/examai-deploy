@@ -48,6 +48,27 @@ const URGENT_SECONDS = 300;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const ACCEPTED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
+function translateProctorMessage(message, t) {
+  if (!message) return message;
+  let match = message.match(/^You left the exam window for ([\d.]+) seconds?\. This has been recorded for examiner review\.$/);
+  if (match) return t("You left the exam window for {seconds} seconds. This has been recorded for examiner review.", { seconds: match[1] });
+  match = message.match(/^No face detected for ([\d.]+)s\.$/);
+  if (match) return t("No face detected for {seconds}s.", { seconds: match[1] });
+  match = message.match(/^Gaze off-screen for ([\d.]+)s\.$/);
+  if (match) return t("Gaze off-screen for {seconds}s.", { seconds: match[1] });
+  match = message.match(/^Exited fullscreen during the exam\.$/);
+  if (match) return t("Exited fullscreen during the exam.");
+  match = message.match(/^Left the exam window (\d+) time\(s\); hidden for ([\d.]+)s\.(.*)$/);
+  if (match) {
+    const detail = t("Left the exam window {count} times; hidden for {seconds}s.", { count: match[1], seconds: match[2] });
+    const warning = match[3].match(/Warning (\d+) of (\d+)\./);
+    if (warning) return `${detail} ${t("Warning {number} of {total}.", { number: warning[1], total: warning[2] })}`;
+    if (match[3].includes("final warning")) return `${detail} ${t("This is your final warning — the next violation will submit your exam automatically.")}`;
+    return detail;
+  }
+  return message;
+}
+
 // ---------------------------------------------------------------------------
 // Compact camera strip — always visible on small screens (mobile / tablet).
 // On lg+ it is replaced by the full WebcamMonitor in the sidebar.
@@ -601,7 +622,7 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
   const clockTone = urgent ? STATUS.critical : clockWarning ? STATUS.warning : null;
   const displayedWarning = violationModal || (
     liveStatus.message && liveStatus.message !== dismissedServerWarning
-      ? { type: "server", title: t("Proctoring warning"), body: liveStatus.message }
+      ? { type: "server", title: t("Proctoring warning"), body: translateProctorMessage(liveStatus.message, t) }
       : null
   );
 

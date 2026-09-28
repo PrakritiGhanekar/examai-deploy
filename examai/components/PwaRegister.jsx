@@ -32,22 +32,20 @@ export default function PwaRegister({ className = "" }) {
   }, []);
 
   async function install() {
-    if (ios) { setShowIosHint((shown) => !shown); return; }
-    if (!installPrompt) return;
+    if (ios || !installPrompt) { setShowIosHint((shown) => !shown); return; }
     await installPrompt.prompt();
     await installPrompt.userChoice;
     setInstallPrompt(null);
   }
 
   if (installed) return null;
-  if (!installPrompt && !ios) return null;
   return (
     <div className={className}>
       <button type="button" onClick={install} className="inline-flex min-h-10 items-center justify-center gap-2 rounded-md border border-[#D6D6E0] bg-white px-3 text-sm font-medium text-[#41426A] hover:bg-[#F7F7FB]">
         {ios ? <Smartphone className="h-4 w-4" /> : <Download className="h-4 w-4" />}
         {ios ? t("Add to Home Screen") : t("Install app")}
       </button>
-      {showIosHint && <p className="mt-2 max-w-xs text-xs text-[#616161]">{t("Tap Share in Safari, then choose Add to Home Screen.")}</p>}
+      {showIosHint && <p className="mt-2 max-w-xs text-xs text-[#616161]">{t(ios ? "Tap Share in Safari, then choose Add to Home Screen." : "Open your browser menu and choose Install app or Add to Home Screen.")}</p>}
     </div>
   );
 }
