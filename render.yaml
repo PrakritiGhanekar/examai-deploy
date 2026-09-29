@@ -36,3 +36,7 @@ services:
         value: eng
       - key: LLM_GRADER
         value: heuristic
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: QUESTION_TRANSLATION_MODEL
+        value: gpt-4o-mini
