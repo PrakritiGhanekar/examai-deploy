@@ -108,10 +108,14 @@ def get_questions(
     if search:
         query = query.filter(models.Question.prompt.ilike(f"%{search}%"))
 
-    total = query.distinct().count()
+    # No explicit join is part of this query: joinedload adds a loader join and
+    # SQLAlchemy de-duplicates the returned Question entities itself. Applying
+    # SQL DISTINCT to every selected column breaks PostgreSQL as soon as a JSON
+    # field (key_concepts/translations) is present because json has no equality
+    # operator. Counting and paging the base entity avoids that invalid SQL.
+    total = query.count()
     items = (
         query.order_by(models.Question.id.desc())
-        .distinct()
         .offset(offset)
         .limit(limit)
         .all()
