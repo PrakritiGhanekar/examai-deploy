@@ -129,6 +129,8 @@ def save_single_answer(
 
     answer = answer_rules.get_or_create(db, session.id, question_id)
     answer_rules.apply(answer, validated)
+    if payload.answer_language is not None:
+        answer.answer_language = payload.answer_language
     if payload.is_flagged is not None:
         answer.is_flagged = payload.is_flagged
     db.commit()

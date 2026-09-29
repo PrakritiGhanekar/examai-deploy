@@ -26,6 +26,7 @@ import {
   FileUp,
   Image as ImageIcon,
   Library,
+  Languages,
   ListChecks,
   Loader2,
   Plus,
@@ -288,6 +289,20 @@ function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
   // three says nothing about whether there are thirty.
   const [available, setAvailable] = useState(null);
   const [working, setWorking] = useState(null);
+  const [translationError, setTranslationError] = useState("");
+
+  const generateTranslations = async (question) => {
+    setWorking(`translate-${question.id}`);
+    setTranslationError("");
+    try {
+      const translated = await api.post(`/questions/${question.id}/translations/generate`);
+      setBank((currentBank) => ({ ...currentBank, items: currentBank.items.map((item) => item.id === question.id ? translated : item) }));
+    } catch (err) {
+      setTranslationError(err.message || "Could not generate translations.");
+    } finally {
+      setWorking(null);
+    }
+  };
 
   const chosen = useMemo(
     () => new Set(paper.filter((q) => q.kind === "bank").map((q) => q.id)),
@@ -604,6 +619,12 @@ function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
         </p>
       )}
 
+      {translationError && <p className="border-b px-4 py-2 text-xs text-red-700" role="alert">{translationError}</p>}
+      {rows.length > 0 && (
+        <p className="border-b px-4 py-2 text-[10px]" style={{ color: COLORS.inkMuted, borderColor: COLORS.border }}>
+          Generate sends the English question and options to OpenAI; saved translations remain in your question bank.
+        </p>
+      )}
       {loading ? (
         <div className="flex items-center justify-center gap-2 py-12 text-xs" style={{ color: COLORS.inkMuted }}>
           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> Loading the bank…
@@ -651,21 +672,26 @@ function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
                       {question.max_marks} {question.max_marks === 1 ? "mark" : "marks"}
                     </span>
                   </div>
-                </div>
-                <Button
-                  variant={added ? "secondary" : "primary"}
-                  onClick={() => onAdd(question, added)}
-                >
-                  {added ? (
-                    <>
-                      <X className="h-3 w-3" /> Remove
-                    </>
-                  ) : (
-                    <>
-                      <Plus className="h-3 w-3" /> Add
-                    </>
+                  {question.translations && Object.keys(question.translations).length > 0 && (
+                    <details className="mt-2 text-[10px]" style={{ color: COLORS.inkMuted }}>
+                      <summary className="cursor-pointer">View saved translations ({Object.keys(question.translations).length}/4)</summary>
+                      <div className="mt-1 space-y-1.5 rounded bg-[#F8F8FA] p-2">
+                        {Object.entries({ hi: "Hindi", mr: "Marathi", kn: "Kannada", gu: "Gujarati" }).map(([code, name]) => (
+                          <p key={code}><strong>{name}:</strong> {question.translations?.[code]?.prompt || "Not generated"}</p>
+                        ))}
+                      </div>
+                    </details>
                   )}
-                </Button>
+                </div>
+                <div className="flex shrink-0 flex-col gap-1.5">
+                  <Button variant="secondary" disabled={!!working} onClick={() => generateTranslations(question)} title="Send this question to OpenAI for translation; the saved versions stay in your question bank.">
+                    {working === `translate-${question.id}` ? <Loader2 className="h-3 w-3 animate-spin" /> : <Languages className="h-3 w-3" />}
+                    {question.translations && Object.keys(question.translations).length === 4 ? "Refresh translations" : "Translate"}
+                  </Button>
+                  <Button variant={added ? "secondary" : "primary"} onClick={() => onAdd(question, added)}>
+                    {added ? <><X className="h-3 w-3" /> Remove</> : <><Plus className="h-3 w-3" /> Add</>}
+                  </Button>
+                </div>
               </li>
             );
           })}

@@ -301,9 +301,14 @@ function AnswerGrader({ answer, number, onSaved }) {
       <div className="mb-4">
         <h4 className="text-[11px] uppercase tracking-wide font-semibold mb-1.5" style={{ color: COLORS.inkMuted }}>Candidate&apos;s Answer</h4>
         {answer.text_answer ? (
+           <>
            <div className="rounded border px-3 py-2.5 text-sm" style={{ borderColor: COLORS.border, backgroundColor: "#FAFAFA" }}>
              {answer.text_answer}
            </div>
+           {answer.answer_language && answer.answer_language !== "en" && (
+             <p className="mt-1 text-[11px] text-slate-500">Student answered in {({ hi: "Hindi", mr: "Marathi", kn: "Kannada", gu: "Gujarati" })[answer.answer_language] || answer.answer_language}.</p>
+           )}
+           </>
         ) : answer.image_answer_url ? (
            <ImageAnnotator answer={answer} />
         ) : (

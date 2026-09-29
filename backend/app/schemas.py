@@ -149,6 +149,7 @@ class QuestionOut(BaseModel):
     model_answer: Optional[str]
     word_limit: Optional[int] = None
     key_concepts: Optional[List[str]] = None
+    translations: Optional[Dict[str, dict]] = None
     image_url: Optional[str]
     created_by: Optional[int]
     created_at: datetime
@@ -581,6 +582,7 @@ class StudentQuestionOut(BaseModel):
     negative_marks: float
     image_url: Optional[str]
     options: List[StudentOptionOut] = []
+    translations: Optional[Dict[str, dict]] = None
 
     class Config:
         from_attributes = True
@@ -590,6 +592,7 @@ class AnswerIn(BaseModel):
     question_id: int
     selected_option_ids: Optional[List[int]] = None
     text_answer: Optional[str] = None
+    answer_language: Optional[Literal["en", "hi", "mr", "kn", "gu"]] = None
     image_answer_url: Optional[str] = None
     image_annotation_notes: List[ImageAnnotationNote] = []
     is_flagged: Optional[bool] = None
@@ -618,6 +621,7 @@ class SavedAnswerOut(BaseModel):
     question_id: int
     selected_option_ids: Optional[List[int]]
     text_answer: Optional[str]
+    answer_language: Optional[str] = None
     image_answer_url: Optional[str]
     image_thumbnail_url: Optional[str] = None
     is_flagged: bool = False
@@ -670,6 +674,7 @@ class SingleAnswerSave(BaseModel):
 
     selected_option_ids: Optional[List[int]] = None
     text_answer: Optional[str] = None
+    answer_language: Optional[Literal["en", "hi", "mr", "kn", "gu"]] = None
     is_flagged: Optional[bool] = None
 
 
@@ -839,6 +844,7 @@ class AnswerReviewOut(BaseModel):
     max_marks: float
 
     text_answer: Optional[str]
+    answer_language: Optional[str] = None
     word_count: Optional[int]
     image_answer_url: Optional[str]
     image_thumbnail_url: Optional[str]

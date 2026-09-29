@@ -155,12 +155,19 @@ export default function GradingDrawer({ answer, onClose, onSubmit }) {
             ) : null
           }>
             {answer.text_answer ? (
+              <>
               <div
                 className="rounded border px-3 py-2.5 text-sm leading-relaxed"
                 style={{ borderColor: COLORS.border, backgroundColor: "#FAFAFA" }}
               >
                 {answer.text_answer}
               </div>
+              {answer.answer_language && answer.answer_language !== "en" && (
+                <p className="mt-1 text-[11px]" style={{ color: COLORS.inkMuted }}>
+                  Student answered in {({ hi: "Hindi", mr: "Marathi", kn: "Kannada", gu: "Gujarati" })[answer.answer_language] || answer.answer_language}.
+                </p>
+              )}
+              </>
             ) : answer.image_answer_url ? (
               <div className="space-y-2">
                 {/* The original is the answer; OCR below is only a reading

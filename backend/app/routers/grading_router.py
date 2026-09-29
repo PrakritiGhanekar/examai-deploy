@@ -86,6 +86,7 @@ def _to_review(db: Session, answer: models.Answer) -> schemas.AnswerReviewOut:
         key_concepts=list(question.key_concepts or []),
         max_marks=marks_for(exam_question) if exam_question else float(question.max_marks or 0.0),
         text_answer=answer.text_answer,
+        answer_language=answer.answer_language,
         word_count=answer.word_count,
         image_answer_url=answer.image_answer_url,
         image_thumbnail_url=answer.image_thumbnail_url,

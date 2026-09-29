@@ -1,4 +1,8 @@
+import json
+import os
 from typing import List, Optional
+
+import httpx
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from sqlalchemy.orm import Session, joinedload
@@ -9,6 +13,8 @@ from ..database import get_db
 from ..images import UploadRejected, store_question_image
 
 router = APIRouter(prefix="/questions", tags=["questions"])
+
+TRANSLATION_LANGUAGES = {"hi": "Hindi", "mr": "Marathi", "kn": "Kannada", "gu": "Gujarati"}
 
 # ---------------------------------------------------------------------------
 # Create
@@ -36,6 +42,7 @@ def create_question(
         model_answer=payload.model_answer,
         word_limit=payload.word_limit,
         key_concepts=payload.key_concepts,
+        translations={},
         image_url=payload.image_url,
         created_by=current_user.id,
     )
@@ -173,6 +180,8 @@ def update_question(
         raise HTTPException(status_code=404, detail="Question not found.")
 
     update_data = payload.model_dump(exclude_unset=True, exclude={"options"})
+    if "prompt" in update_data and update_data["prompt"] != question.prompt:
+        question.translations = {}
     for field, value in update_data.items():
         setattr(question, field, value)
 
@@ -181,7 +190,92 @@ def update_question(
         db.query(models.Option).filter(models.Option.question_id == question.id).delete()
         for opt in payload.options:
             db.add(models.Option(question_id=question.id, text=opt.text, is_correct=opt.is_correct))
+        question.translations = {}
 
+    db.commit()
+    db.refresh(question)
+    return question
+
+
+@router.post(
+    "/{question_id}/translations/generate",
+    response_model=schemas.QuestionOut,
+    dependencies=[Depends(require_role("Admin", "Examiner"))],
+)
+def generate_question_translations(
+    question_id: int,
+    db: Session = Depends(get_db),
+):
+    """Generate and persist student-facing translations when an examiner asks."""
+    question = (
+        db.query(models.Question)
+        .options(joinedload(models.Question.options))
+        .filter(models.Question.id == question_id)
+        .first()
+    )
+    if not question:
+        raise HTTPException(status_code=404, detail="Question not found.")
+    api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    if not api_key:
+        raise HTTPException(
+            status_code=503,
+            detail="Translation generation is not configured. Set OPENAI_API_KEY on the backend.",
+        )
+
+    source = {
+        "prompt": question.prompt,
+        "options": [{"id": option.id, "text": option.text} for option in question.options],
+    }
+    languages = {code: name for code, name in TRANSLATION_LANGUAGES.items()}
+    schema = {
+        "type": "object",
+        "properties": {
+            lang: {
+                "type": "object",
+                "properties": {
+                    "prompt": {"type": "string"},
+                    "options": {
+                        "type": "object",
+                        "properties": {str(option.id): {"type": "string"} for option in question.options},
+                        "required": [str(option.id) for option in question.options],
+                        "additionalProperties": False,
+                    },
+                },
+                "required": ["prompt", "options"],
+                "additionalProperties": False,
+            }
+            for lang in languages
+        },
+        "required": list(languages),
+        "additionalProperties": False,
+    }
+    try:
+        response = httpx.post(
+            "https://api.openai.com/v1/responses",
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=45.0,
+            json={
+                "model": os.environ.get("QUESTION_TRANSLATION_MODEL", "gpt-4o-mini"),
+                "store": False,
+                "input": [
+                    {"role": "system", "content": "Translate exam question text accurately into the requested Indian language. Preserve meaning, numbers, formulas, code, and technical terms. Do not answer or solve the question. Return only the requested translations."},
+                    {"role": "user", "content": json.dumps({"source_language": "English", "languages": languages, "question": source}, ensure_ascii=False)},
+                ],
+                "text": {"format": {"type": "json_schema", "name": "question_translations", "strict": True, "schema": schema}},
+            },
+        )
+        response.raise_for_status()
+        payload = response.json()
+        output = next(
+            content["text"]
+            for item in payload.get("output", []) if item.get("type") == "message"
+            for content in item.get("content", []) if content.get("type") == "output_text"
+        )
+        translations = json.loads(output)
+    except (httpx.HTTPError, KeyError, StopIteration, ValueError) as exc:
+        raise HTTPException(status_code=502, detail="OpenAI could not generate translations. Please try again.") from exc
+
+    question.translations = translations
     db.commit()
     db.refresh(question)
     return question

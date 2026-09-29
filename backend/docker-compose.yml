@@ -44,6 +44,7 @@ services:
       LLM_GRADER: ${LLM_GRADER:-heuristic}
       LLM_GRADER_MODEL: ${LLM_GRADER_MODEL:-gpt-4o}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      QUESTION_TRANSLATION_MODEL: ${QUESTION_TRANSLATION_MODEL:-gpt-4o-mini}
       EXAM_TOKEN_EXPIRE_MINUTES: ${EXAM_TOKEN_EXPIRE_MINUTES:-15}
     command: >-
       sh -c "python -m app.validate_config

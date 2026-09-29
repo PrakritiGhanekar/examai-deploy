@@ -249,6 +249,7 @@ function WebcamMonitor({ videoRef, status, demo, t }) {
 
 function QuestionBody({
   t,
+  language,
   question,
   answer,
   onAnswer,
@@ -298,7 +299,7 @@ function QuestionBody({
                   }}
                   className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[#6264A7]"
                 />
-                <span className="text-sm">{option.text}</span>
+                <span className="text-sm" lang={language}>{language === "en" ? option.text : question.translations?.[language]?.options?.[String(option.id)] || option.text}</span>
               </label>
             </li>
           );
@@ -428,6 +429,8 @@ function QuestionBody({
         value={answer?.text_answer || ""}
         onChange={(event) => onAnswer({ text_answer: event.target.value })}
         placeholder={t("Type your answer…")}
+        lang={language}
+        dir="auto"
         className="w-full resize-y rounded border px-3 py-2.5 text-sm leading-relaxed outline-none focus:border-[#6264A7]"
         style={{ borderColor: overLimit ? STATUS.critical.border : COLORS.borderStrong }}
       />
@@ -454,7 +457,7 @@ function QuestionBody({
  * mount, and never on a re-render.
  */
 export default function ProctoredExam({ examId = 41, demo = true, paper: fixture = null, onExit }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const [paper, setPaper] = useState(fixture);
   const [socketToken, setSocketToken] = useState(null);
   const [loadError, setLoadError] = useState(null);
@@ -656,7 +659,7 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
     const questionId = question.id;
     setAnswers((current) => ({
       ...current,
-      [questionId]: { ...(current[questionId] || { question_id: questionId }), ...patch },
+      [questionId]: { ...(current[questionId] || { question_id: questionId }), ...patch, answer_language: language },
     }));
 
     if (demo) {
@@ -671,11 +674,11 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
     clearTimeout(saveTimers.current[questionId]);
 
     if (immediate) {
-      persist(questionId, { selected_option_ids: patch.selected_option_ids });
+      persist(questionId, { selected_option_ids: patch.selected_option_ids, answer_language: language });
     } else {
       setSaveState("saving");
       saveTimers.current[questionId] = setTimeout(
-        () => persist(questionId, { text_answer: patch.text_answer }),
+        () => persist(questionId, { text_answer: patch.text_answer, answer_language: language }),
         900
       );
     }
@@ -1216,7 +1219,9 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
             </header>
 
             <div className="px-3 py-4 sm:px-5">
-              <p className="mb-4 text-sm leading-relaxed">{question.prompt}</p>
+              <p className="mb-4 text-sm leading-relaxed" lang={language}>
+                {language === "en" ? question.prompt : question.translations?.[language]?.prompt || question.prompt}
+              </p>
 
               {/* Some questions ask about a diagram, circuit or code extract
                   carried on the question itself. Without this the candidate
@@ -1235,6 +1240,7 @@ export default function ProctoredExam({ examId = 41, demo = true, paper: fixture
               )}
               <QuestionBody
                 t={t}
+                language={language}
                 question={question}
                 answer={answers[question.id]}
                 onAnswer={recordAnswer}

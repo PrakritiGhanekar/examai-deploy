@@ -155,6 +155,9 @@ class Question(Base):
     # grader is asked to report which of these it found, which is what turns an
     # opaque score into a breakdown an examiner can argue with.
     key_concepts = Column(JSON, nullable=True)
+    # Localised student-facing prompt/options. Keys are language codes (hi,
+    # mr, kn, gu); the English source remains canonical for examiner review.
+    translations = Column(JSON, nullable=True)
 
     image_url = Column(String, nullable=True)  # optional image attached to the prompt itself
     created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
@@ -319,6 +322,7 @@ class Answer(Base):
 
     selected_option_ids = Column(JSON, nullable=True)   # for mcq/multi_select: list[int]
     text_answer = Column(Text, nullable=True)            # for short/long answer
+    answer_language = Column(String(8), nullable=True)   # language selected during the sitting
     image_answer_url = Column(String, nullable=True)     # for image_upload
 
     # Candidate-controlled review marker. It belongs to the sitting rather
