@@ -16,6 +16,42 @@ router = APIRouter(prefix="/questions", tags=["questions"])
 
 TRANSLATION_LANGUAGES = {"hi": "Hindi", "mr": "Marathi", "kn": "Kannada", "gu": "Gujarati"}
 
+
+def _safe_openai_error(exc: httpx.HTTPStatusError) -> str:
+    status_code = exc.response.status_code
+    try:
+        payload = exc.response.json()
+        message = payload.get("error", {}).get("message") or payload.get("detail")
+    except ValueError:
+        message = exc.response.text
+
+    if status_code in {401, 403}:
+        return "OpenAI rejected the API key. Check the OPENAI_API_KEY saved on Render."
+    if status_code == 429:
+        return "OpenAI rate limit or billing quota was reached. Check API billing/credits for this key."
+    if status_code == 400 and message:
+        return f"OpenAI could not use the translation request: {message}"
+    return "OpenAI could not generate translations. Please try again."
+
+
+def _extract_openai_output_text(payload: dict) -> str:
+    if isinstance(payload.get("output_text"), str):
+        return payload["output_text"]
+
+    for item in payload.get("output", []):
+        if item.get("type") != "message":
+            continue
+        for content in item.get("content", []):
+            if content.get("type") in {"output_text", "text"} and isinstance(content.get("text"), str):
+                return content["text"]
+
+    choice = (payload.get("choices") or [{}])[0]
+    message = choice.get("message") or {}
+    if isinstance(message.get("content"), str):
+        return message["content"]
+
+    raise ValueError("OpenAI response did not include translated text.")
+
 # ---------------------------------------------------------------------------
 # Create
 # ---------------------------------------------------------------------------
@@ -254,30 +290,64 @@ def generate_question_translations(
         "additionalProperties": False,
     }
     try:
-        response = httpx.post(
-            "https://api.openai.com/v1/responses",
-            headers={"Authorization": f"Bearer {api_key}"},
-            timeout=45.0,
-            json={
-                "model": os.environ.get("QUESTION_TRANSLATION_MODEL", "gpt-4o-mini"),
-                "store": False,
-                "input": [
-                    {"role": "system", "content": "Translate exam question text accurately into the requested Indian language. Preserve meaning, numbers, formulas, code, and technical terms. Do not answer or solve the question. Return only the requested translations."},
-                    {"role": "user", "content": json.dumps({"source_language": "English", "languages": languages, "question": source}, ensure_ascii=False)},
-                ],
-                "text": {"format": {"type": "json_schema", "name": "question_translations", "strict": True, "schema": schema}},
-            },
-        )
-        response.raise_for_status()
-        payload = response.json()
-        output = next(
-            content["text"]
-            for item in payload.get("output", []) if item.get("type") == "message"
-            for content in item.get("content", []) if content.get("type") == "output_text"
-        )
+        model = os.environ.get("QUESTION_TRANSLATION_MODEL", "gpt-4o-mini")
+        messages = [
+            {"role": "system", "content": "Translate exam question text accurately into the requested Indian language. Preserve meaning, numbers, formulas, code, and technical terms. Do not answer or solve the question. Return only the requested translations."},
+            {"role": "user", "content": json.dumps({"source_language": "English", "languages": languages, "question": source}, ensure_ascii=False)},
+        ]
+        structured_format = {"name": "question_translations", "strict": True, "schema": schema}
+        with httpx.Client(headers={"Authorization": f"Bearer {api_key}"}, timeout=45.0) as client:
+            response = client.post(
+                "https://api.openai.com/v1/responses",
+                json={
+                    "model": model,
+                    "store": False,
+                    "input": messages,
+                    "text": {"format": {"type": "json_schema", **structured_format}},
+                },
+            )
+            response.raise_for_status()
+            payload = response.json()
+        output = _extract_openai_output_text(payload)
         translations = json.loads(output)
+    except httpx.HTTPStatusError as exc:
+        # Some accounts/models expose structured JSON more reliably through
+        # Chat Completions. Keep this as a compatibility fallback before
+        # showing the examiner an error.
+        try:
+            with httpx.Client(headers={"Authorization": f"Bearer {api_key}"}, timeout=45.0) as client:
+                fallback = client.post(
+                    "https://api.openai.com/v1/chat/completions",
+                    json={
+                        "model": os.environ.get("QUESTION_TRANSLATION_MODEL", "gpt-4o-mini"),
+                        "messages": messages,
+                        "response_format": {"type": "json_schema", "json_schema": structured_format},
+                    },
+                )
+                fallback.raise_for_status()
+                translations = json.loads(_extract_openai_output_text(fallback.json()))
+        except httpx.HTTPStatusError as fallback_exc:
+            raise HTTPException(status_code=502, detail=_safe_openai_error(fallback_exc)) from fallback_exc
+        except (KeyError, StopIteration, ValueError) as fallback_exc:
+            raise HTTPException(status_code=502, detail="OpenAI returned an unexpected translation response. Please try again.") from fallback_exc
     except (httpx.HTTPError, KeyError, StopIteration, ValueError) as exc:
-        raise HTTPException(status_code=502, detail="OpenAI could not generate translations. Please try again.") from exc
+        # Last compatibility fallback for unusual Responses API body shapes.
+        try:
+            with httpx.Client(headers={"Authorization": f"Bearer {api_key}"}, timeout=45.0) as client:
+                fallback = client.post(
+                    "https://api.openai.com/v1/chat/completions",
+                    json={
+                        "model": os.environ.get("QUESTION_TRANSLATION_MODEL", "gpt-4o-mini"),
+                        "messages": messages,
+                        "response_format": {"type": "json_schema", "json_schema": structured_format},
+                    },
+                )
+                fallback.raise_for_status()
+                translations = json.loads(_extract_openai_output_text(fallback.json()))
+        except httpx.HTTPStatusError as fallback_exc:
+            raise HTTPException(status_code=502, detail=_safe_openai_error(fallback_exc)) from fallback_exc
+        except (httpx.HTTPError, KeyError, StopIteration, ValueError) as fallback_exc:
+            raise HTTPException(status_code=502, detail="OpenAI could not generate translations. Please try again.") from fallback_exc
 
     question.translations = translations
     db.commit()
