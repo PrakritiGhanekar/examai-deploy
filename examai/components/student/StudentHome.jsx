@@ -199,7 +199,7 @@ export default function StudentHome({ user, onLogout, onEnterExam, cards = null 
             <div>
               <p className="text-sm font-semibold leading-tight">ExamAI</p>
               <p className="text-[11px] leading-tight" style={{ color: COLORS.inkMuted }}>
-                Student portal
+                {t("Student portal")}
               </p>
             </div>
           </div>
