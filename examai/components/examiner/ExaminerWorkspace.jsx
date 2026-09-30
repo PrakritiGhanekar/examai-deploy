@@ -23,6 +23,7 @@ import {
   FileCheck2,
   GraduationCap,
   LayoutDashboard,
+  Languages,
   LogOut,
   Loader2,
   PenSquare,
@@ -35,6 +36,7 @@ import {
 } from "lucide-react";
 
 import { api, useApiData } from "../../lib/api";
+import { LanguageSelect } from "../../lib/i18n";
 import { COLORS, STATUS, scoreBandIndex, suspicionBand } from "../../lib/theme";
 import {
   Avatar,
@@ -48,6 +50,7 @@ import {
   StatTile,
 } from "../ui/primitives";
 import ExamCreationWorkspace from "../builder/ExamCreationWorkspace";
+import QuestionTranslationManager from "../builder/QuestionTranslationManager";
 import SessionGradingView from "./SessionGradingView";
 
 /**
@@ -105,6 +108,7 @@ const TABS = [
   { key: "create", label: "Create exam", icon: PenSquare },
   { key: "publish", label: "Publish", icon: Rocket },
   { key: "queue", label: "Grading queue", icon: ClipboardList },
+  { key: "translations", label: "Translations", icon: Languages },
 ];
 
 const EMPTY_OVERVIEW_METRICS = {
@@ -844,6 +848,7 @@ export default function ExaminerWorkspace({
           </nav>
 
           <div className="flex items-center gap-3">
+            <LanguageSelect />
             <span className="hidden text-xs sm:inline" style={{ color: COLORS.inkMuted }}>
               {user?.name}
             </span>
@@ -880,11 +885,11 @@ export default function ExaminerWorkspace({
           />
         </div>
 
-        {failure ? (
+        {failure && tab !== "create" && tab !== "translations" ? (
           <div hidden={tab === "create"}>
             <Failed message={failure} onRetry={refreshAfterMarking} />
           </div>
-        ) : firstLoad ? (
+        ) : firstLoad && tab !== "create" && tab !== "translations" ? (
           <div hidden={tab === "create"}>
             <Loading label="Loading your dashboard…" />
           </div>
@@ -913,6 +918,7 @@ export default function ExaminerWorkspace({
             {tab === "queue" && (
               <QueueTab queue={queueItems} onOpenSession={setOpenSession} />
             )}
+            {tab === "translations" && <QuestionTranslationManager />}
           </>
         )}
       </main>
