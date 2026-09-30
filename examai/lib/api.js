@@ -26,12 +26,13 @@ export class ApiError extends Error {
 }
 
 async function request(path, { method = "GET", body } = {}) {
+  const isFormData = typeof FormData !== "undefined" && body instanceof FormData;
   let res;
   try {
     res = await fetch(`/api/backend${path}`, {
       method,
-      headers: body ? { "Content-Type": "application/json" } : undefined,
-      body: body ? JSON.stringify(body) : undefined,
+      headers: body && !isFormData ? { "Content-Type": "application/json" } : undefined,
+      body: body ? (isFormData ? body : JSON.stringify(body)) : undefined,
       cache: "no-store",
     });
   } catch {

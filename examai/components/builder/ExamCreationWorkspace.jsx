@@ -290,6 +290,7 @@ function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
   const [available, setAvailable] = useState(null);
   const [working, setWorking] = useState(null);
   const [translationError, setTranslationError] = useState("");
+  const [translationProgress, setTranslationProgress] = useState(null);
 
   const generateTranslations = async (question) => {
     setWorking(`translate-${question.id}`);
@@ -301,6 +302,50 @@ function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
       setTranslationError(err.message || "Could not generate translations.");
     } finally {
       setWorking(null);
+    }
+  };
+
+  const translateAllSaved = async () => {
+    setTranslationError("");
+    try {
+      const all = [];
+      for (let offset = 0; ; offset += 100) {
+        const page = await api.get(`/questions?limit=100&offset=${offset}`);
+        all.push(...(page.items || []));
+        if (all.length >= page.total || !(page.items || []).length) break;
+      }
+      const missing = all.filter((question) => {
+        const translations = question.translations || {};
+        const optionIds = (question.options || []).map((option) => String(option.id));
+        return ["hi", "mr", "kn", "gu"].some((code) =>
+          !translations[code]?.prompt || optionIds.some((id) => !translations[code]?.options?.[id])
+        );
+      });
+      if (!missing.length) {
+        setTranslationProgress({ done: all.length, total: all.length, message: "All saved questions already have translations." });
+        return;
+      }
+      setTranslationProgress({ done: 0, total: missing.length, message: "Translating saved questions…" });
+      let next = 0;
+      let done = 0;
+      let failures = 0;
+      const worker = async () => {
+        while (next < missing.length) {
+          const question = missing[next++];
+          try {
+            const translated = await api.post(`/questions/${question.id}/translations/generate`);
+            setBank((currentBank) => ({ ...currentBank, items: currentBank.items.map((item) => item.id === translated.id ? translated : item) }));
+          } catch {
+            failures += 1;
+          }
+          done += 1;
+          setTranslationProgress({ done, total: missing.length, message: failures ? `${failures} failed so far` : "Translating saved questions…" });
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(3, missing.length) }, worker));
+      setTranslationProgress({ done, total: missing.length, message: failures ? `${failures} question(s) failed; retry individually after checking backend translation settings.` : "All saved questions translated." });
+    } catch (err) {
+      setTranslationError(err.message || "Could not load the saved question bank.");
     }
   };
 
@@ -622,9 +667,16 @@ function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
       {translationError && <p className="border-b px-4 py-2 text-xs text-red-700" role="alert">{translationError}</p>}
       {rows.length > 0 && (
         <p className="border-b px-4 py-2 text-[10px]" style={{ color: COLORS.inkMuted, borderColor: COLORS.border }}>
-          Generate sends the English question and options to OpenAI; saved translations remain in your question bank.
+          Translate all saved questions to prepare Hindi, Marathi, Kannada, and Gujarati versions. OpenAI receives question text and answer options; saved translations remain in the question bank.
         </p>
       )}
+      <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2" style={{ borderColor: COLORS.border }}>
+        <Button variant="secondary" disabled={!!working || !!translationProgress && translationProgress.done < translationProgress.total} onClick={translateAllSaved}>
+          {translationProgress && translationProgress.done < translationProgress.total ? <Loader2 className="h-3 w-3 animate-spin" /> : <Languages className="h-3 w-3" />}
+          Translate all saved questions
+        </Button>
+        {translationProgress && <span className="text-[10px]" role="status">{translationProgress.done}/{translationProgress.total}: {translationProgress.message}</span>}
+      </div>
       {loading ? (
         <div className="flex items-center justify-center gap-2 py-12 text-xs" style={{ color: COLORS.inkMuted }}>
           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> Loading the bank…
@@ -677,7 +729,9 @@ function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
                       <summary className="cursor-pointer">View saved translations ({Object.keys(question.translations).length}/4)</summary>
                       <div className="mt-1 space-y-1.5 rounded bg-[#F8F8FA] p-2">
                         {Object.entries({ hi: "Hindi", mr: "Marathi", kn: "Kannada", gu: "Gujarati" }).map(([code, name]) => (
-                          <p key={code}><strong>{name}:</strong> {question.translations?.[code]?.prompt || "Not generated"}</p>
+                          <div key={code}><p><strong>{name}:</strong> {question.translations?.[code]?.prompt || "Not generated"}</p>
+                            {(question.options || []).length > 0 && <ul className="ml-4 list-disc">{question.options.map((option) => <li key={option.id}>{question.translations?.[code]?.options?.[String(option.id)] || option.text}</li>)}</ul>}
+                          </div>
                         ))}
                       </div>
                     </details>
@@ -1548,6 +1602,8 @@ export default function ExamCreationWorkspace({ onCreated, onCancel }) {
   const [busy, setBusy] = useState(null);
   const [confirming, setConfirming] = useState(false);
   const [notice, setNotice] = useState(null);
+  const [importingDocument, setImportingDocument] = useState(false);
+  const [documentError, setDocumentError] = useState("");
 
   /**
    * What a previous save attempt already wrote to the server.
@@ -1602,6 +1658,39 @@ export default function ExamCreationWorkspace({ onCreated, onCancel }) {
     setPaper((current) => [...current, draft]);
     setActiveDraftId(draft.localId);
     setMode("write");
+  };
+
+  const importDocument = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setDocumentError("");
+    const data = new FormData();
+    data.append("file", file);
+    setImportingDocument(true);
+    try {
+      const result = await api.post("/questions/import-document", data);
+      const drafts = (result.questions || []).map((question) => {
+        const type = question.question_type || "short_answer";
+        const draft = blankDraft(type, settings.subject);
+        return {
+          ...draft,
+          prompt: question.prompt,
+          marks: question.max_marks,
+          options: (question.options || []).map((option) => ({ text: option.text, correct: false })),
+        };
+      });
+      setPaper((current) => [...current, ...drafts]);
+      if (drafts.length) {
+        setActiveDraftId(drafts[0].localId);
+        setMode("write");
+        setNotice({ tone: STATUS.warning, text: `Imported ${drafts.length} question draft(s). Review marks, type, options, and correct answers before saving.` });
+      }
+    } catch (err) {
+      setDocumentError(err.message || "Could not import this document.");
+    } finally {
+      setImportingDocument(false);
+    }
   };
 
   const removeItem = (item) =>
@@ -1754,8 +1843,8 @@ export default function ExamCreationWorkspace({ onCreated, onCancel }) {
             {[
               { key: "bank", label: "Question bank", icon: Library },
               { key: "write", label: "Write a question", icon: Plus },
-              { key: "upload", label: "Document upload", icon: FileUp, soon: true },
-            ].map(({ key, label, icon: Icon, soon }) => (
+              { key: "upload", label: "Document upload", icon: FileUp },
+            ].map(({ key, label, icon: Icon }) => (
               <button
                 key={key}
                 onClick={() => setMode(key)}
@@ -1768,11 +1857,6 @@ export default function ExamCreationWorkspace({ onCreated, onCancel }) {
               >
                 <Icon className="h-3.5 w-3.5" aria-hidden="true" />
                 {label}
-                {soon && (
-                  <Badge tone={{ ...STATUS.neutral, key: "neutral" }} icon={false}>
-                    soon
-                  </Badge>
-                )}
               </button>
             ))}
             {onCancel && (
@@ -1814,19 +1898,18 @@ export default function ExamCreationWorkspace({ onCreated, onCancel }) {
 
           {mode === "upload" && (
             <Panel title="Document upload">
-              <div
-                className="flex flex-col items-center justify-center rounded-lg border-2 border-dashed px-4 py-10 text-center"
-                style={{ borderColor: COLORS.borderStrong, backgroundColor: "#FAFAFA" }}
-              >
-                <FileUp className="h-7 w-7" style={{ color: COLORS.inkFaint }} aria-hidden="true" />
-                <p className="mt-2 text-xs font-medium">Importing from PDF or DOCX is not available yet</p>
-                <p className="mt-1 max-w-md text-[11px]" style={{ color: COLORS.inkMuted }}>
-                  The parser that turns a question paper into structured questions has not been built.
-                  Until it is, reuse questions from the bank or write them here.
+              <div className="rounded-lg border-2 border-dashed px-4 py-8 text-center" style={{ borderColor: COLORS.borderStrong, backgroundColor: "#FAFAFA" }}>
+                <FileUp className="mx-auto h-7 w-7" style={{ color: COLORS.inkFaint }} aria-hidden="true" />
+                <p className="mt-2 text-xs font-medium">Import questions from a document</p>
+                <p className="mx-auto mt-1 max-w-md text-[11px]" style={{ color: COLORS.inkMuted }}>
+                  Supports text-based PDF, DOCX, or TXT files up to 12 MB. Number questions as “1.” or “Q1.” and put answer choices on separate lines (A), B), etc.). Scanned PDFs need OCR first. Imported questions are drafts; review them and select correct answers before saving.
                 </p>
-                <Button variant="secondary" className="mt-3" onClick={() => setMode("bank")}>
-                  <Library className="h-3.5 w-3.5" /> Browse the bank
-                </Button>
+                <label className="mt-4 inline-flex cursor-pointer items-center gap-2 rounded-md bg-[#6264A7] px-3 py-2 text-xs font-medium text-white">
+                  {importingDocument ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileUp className="h-3.5 w-3.5" />}
+                  {importingDocument ? "Reading document…" : "Choose question document"}
+                  <input className="sr-only" type="file" accept=".pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain" disabled={importingDocument} onChange={importDocument} />
+                </label>
+                {documentError && <p className="mt-3 text-xs text-red-700" role="alert">{documentError}</p>}
               </div>
             </Panel>
           )}

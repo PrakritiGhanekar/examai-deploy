@@ -1,5 +1,7 @@
 import json
 import os
+import re
+from io import BytesIO
 from typing import List, Optional
 
 import httpx
@@ -15,6 +17,60 @@ from ..images import UploadRejected, store_question_image
 router = APIRouter(prefix="/questions", tags=["questions"])
 
 TRANSLATION_LANGUAGES = {"hi": "Hindi", "mr": "Marathi", "kn": "Kannada", "gu": "Gujarati"}
+
+
+def _parse_imported_questions(text: str):
+    """Turn commonly numbered exam-paper text into editable question drafts."""
+    starts = list(re.finditer(r"(?im)^\s*(?:(?:question|q)\s*)?\d{1,3}[.)\]:-]\s*", text))
+    if not starts and text.strip():
+        starts = [re.match(r"", text)]
+    questions = []
+    for index, start in enumerate(starts):
+        end = starts[index + 1].start() if index + 1 < len(starts) else len(text)
+        block = text[start.end():end].strip() if start.end() else text[start.start():end].strip()
+        if not block:
+            continue
+        option_matches = list(re.finditer(r"(?im)^\s*(?:\(([A-D])\)|([A-D])[).:])\s*(.+?)\s*$", block))
+        options = []
+        if len(option_matches) >= 2:
+            prompt = block[:option_matches[0].start()].strip()
+            options = [{"text": match.group(3).strip(), "is_correct": False} for match in option_matches]
+        else:
+            prompt = block
+        prompt = re.sub(r"(?im)^\s*(?:answer|correct answer|solution)\s*[:\-].*$", "", prompt).strip()
+        prompt = re.sub(r"(?m)\n\s*\n+", "\n", prompt)
+        if prompt:
+            questions.append({"prompt": prompt, "question_type": "mcq" if options else "short_answer", "max_marks": 1 if options else 2, "options": options})
+    return questions
+
+
+@router.post("/import-document", dependencies=[Depends(require_role("Admin", "Examiner"))])
+async def import_question_document(file: UploadFile = File(...)):
+    """Extract numbered questions from a text, DOCX, or text-based PDF file."""
+    name = (file.filename or "").lower()
+    contents = await file.read(12 * 1024 * 1024 + 1)
+    if len(contents) > 12 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="The document must be 12 MB or smaller.")
+    try:
+        if name.endswith(".txt"):
+            text = contents.decode("utf-8-sig")
+        elif name.endswith(".docx"):
+            from docx import Document
+            document = Document(BytesIO(contents))
+            text = "\n".join(paragraph.text for paragraph in document.paragraphs)
+        elif name.endswith(".pdf"):
+            from pypdf import PdfReader
+            text = "\n".join(page.extract_text() or "" for page in PdfReader(BytesIO(contents)).pages)
+        else:
+            raise HTTPException(status_code=400, detail="Choose a PDF, DOCX, or TXT question paper.")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="We could not read this document. Try a valid PDF, DOCX, or TXT file.") from exc
+    questions = _parse_imported_questions(text)
+    if not questions:
+        raise HTTPException(status_code=422, detail="No numbered questions were found. Use a text-based file with questions numbered like 1. or Q1.")
+    return {"questions": questions, "total": len(questions)}
 
 
 def _safe_openai_error(exc: httpx.HTTPStatusError) -> str:

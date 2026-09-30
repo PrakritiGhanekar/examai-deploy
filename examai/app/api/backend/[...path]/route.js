@@ -28,10 +28,14 @@ async function forward(request, context) {
   };
 
   if (!["GET", "HEAD"].includes(request.method)) {
-    const body = await request.text();
-    if (body) {
-      init.headers["Content-Type"] = "application/json";
-      init.body = body;
+    if (request.headers.get("content-type")?.includes("multipart/form-data")) {
+      init.body = await request.formData();
+    } else {
+      const body = await request.text();
+      if (body) {
+        init.headers["Content-Type"] = "application/json";
+        init.body = body;
+      }
     }
   }
 
