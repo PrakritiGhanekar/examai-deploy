@@ -20,7 +20,6 @@ export default function QuestionTranslationManager() {
   const [questions, setQuestions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [progress, setProgress] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
 
   const loadQuestions = useCallback(async () => {
@@ -42,38 +41,16 @@ export default function QuestionTranslationManager() {
     }
   }, []);
 
-  useEffect(() => { loadQuestions(); }, [loadQuestions]);
+  useEffect(() => {
+    const timer = window.setTimeout(loadQuestions, 0);
+    return () => window.clearTimeout(timer);
+  }, [loadQuestions]);
 
   const readyInLanguage = questions.filter((question) =>
     language === "en" || Boolean(question.translations?.[language]?.prompt)
   ).length;
 
-  const translateAll = useCallback(async () => {
-    const pending = questions.filter(missingTranslations);
-    if (!pending.length) {
-      setProgress({ done: 0, total: 0, failures: 0, complete: true });
-      return;
-    }
-    setProgress({ done: 0, total: pending.length, failures: 0, complete: false });
-    let next = 0;
-    let done = 0;
-    let failures = 0;
-    const worker = async () => {
-      while (next < pending.length) {
-        const question = pending[next++];
-        try {
-          const translated = await api.post(`/questions/${question.id}/translations/generate`);
-          setQuestions((current) => current.map((item) => item.id === translated.id ? translated : item));
-        } catch {
-          failures += 1;
-        }
-        done += 1;
-        setProgress({ done, total: pending.length, failures, complete: false });
-      }
-    };
-    await Promise.all(Array.from({ length: Math.min(3, pending.length) }, worker));
-    setProgress({ done, total: pending.length, failures, complete: true });
-  }, [questions]);
+  const missingCount = questions.filter(missingTranslations).length;
 
   const selected = LANGUAGES.find((item) => item.code === language) || LANGUAGES[0];
 
@@ -88,17 +65,16 @@ export default function QuestionTranslationManager() {
           <button onClick={loadQuestions} disabled={refreshing} className="inline-flex min-h-10 items-center gap-2 rounded-md border border-[#E1E1E1] bg-white px-3 text-xs hover:bg-gray-50 disabled:opacity-50">
             {refreshing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />} Refresh bank
           </button>
-          <button onClick={translateAll} disabled={loading || refreshing || Boolean(progress && !progress.complete) || questions.length === 0} className="inline-flex min-h-10 items-center gap-2 rounded-md bg-[#6264A7] px-3 text-xs font-medium text-white hover:bg-[#50528F] disabled:opacity-50">
-            {progress && !progress.complete ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Languages className="h-3.5 w-3.5" />}
-            {progress && !progress.complete ? `Translating ${progress.done}/${progress.total}…` : "Translate all saved questions"}
+          <button disabled title="Waiting for a no-API translation source" className="inline-flex min-h-10 items-center gap-2 rounded-md bg-[#E5E5EB] px-3 text-xs font-medium text-[#55556A]">
+            <Languages className="h-3.5 w-3.5" /> Translate all saved questions
           </button>
         </div>
       </div>
 
       {error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">{error}</p>}
-      {progress?.complete && <p role="status" className={`rounded-lg border p-3 text-xs ${progress.failures ? "border-amber-200 bg-amber-50 text-amber-900" : "border-emerald-200 bg-emerald-50 text-emerald-800"}`}>
-        {progress.total === 0 ? "All saved questions already have all four translations." : progress.failures ? `Finished ${progress.done} questions; ${progress.failures} failed. Check the API key/quota, then retry.` : `Finished: all ${progress.done} saved questions now have translations.`}
-      </p>}
+      <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+        {missingCount ? `${missingCount} of ${questions.length} questions still need translations. Bulk translation is paused because you requested no translation API; no external translation has been run.` : "All saved questions have their translations."}
+      </p>
 
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E1E1E1] bg-white px-4 py-3 text-xs">
         <p>Preview language: <strong>{selected.native}</strong> · {readyInLanguage} of {questions.length} questions translated</p>
@@ -125,7 +101,7 @@ export default function QuestionTranslationManager() {
               })}
             </ul>}
       </div>
-      <p className="text-[11px] text-[#616161]">Untranslated entries are shown in English until their saved translation is generated. Translation sends question wording and answer choices to the configured translation service.</p>
+      <p className="text-[11px] text-[#616161]">Untranslated entries are shown in English until a no-API translation source is selected and the translated text is saved.</p>
     </section>
   );
 }

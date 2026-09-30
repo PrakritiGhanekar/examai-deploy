@@ -26,7 +26,6 @@ import {
   FileUp,
   Image as ImageIcon,
   Library,
-  Languages,
   ListChecks,
   Loader2,
   Plus,
@@ -37,6 +36,7 @@ import {
 } from "lucide-react";
 
 import { api } from "../../lib/api";
+import { useI18n } from "../../lib/i18n";
 import { COLORS, STATUS } from "../../lib/theme";
 import { Badge, Button, Panel } from "../ui/primitives";
 
@@ -289,65 +289,7 @@ function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
   // three says nothing about whether there are thirty.
   const [available, setAvailable] = useState(null);
   const [working, setWorking] = useState(null);
-  const [translationError, setTranslationError] = useState("");
-  const [translationProgress, setTranslationProgress] = useState(null);
-
-  const generateTranslations = async (question) => {
-    setWorking(`translate-${question.id}`);
-    setTranslationError("");
-    try {
-      const translated = await api.post(`/questions/${question.id}/translations/generate`);
-      setBank((currentBank) => ({ ...currentBank, items: currentBank.items.map((item) => item.id === question.id ? translated : item) }));
-    } catch (err) {
-      setTranslationError(err.message || "Could not generate translations.");
-    } finally {
-      setWorking(null);
-    }
-  };
-
-  const translateAllSaved = async () => {
-    setTranslationError("");
-    try {
-      const all = [];
-      for (let offset = 0; ; offset += 100) {
-        const page = await api.get(`/questions?limit=100&offset=${offset}`);
-        all.push(...(page.items || []));
-        if (all.length >= page.total || !(page.items || []).length) break;
-      }
-      const missing = all.filter((question) => {
-        const translations = question.translations || {};
-        const optionIds = (question.options || []).map((option) => String(option.id));
-        return ["hi", "mr", "kn", "gu"].some((code) =>
-          !translations[code]?.prompt || optionIds.some((id) => !translations[code]?.options?.[id])
-        );
-      });
-      if (!missing.length) {
-        setTranslationProgress({ done: all.length, total: all.length, message: "All saved questions already have translations." });
-        return;
-      }
-      setTranslationProgress({ done: 0, total: missing.length, message: "Translating saved questions…" });
-      let next = 0;
-      let done = 0;
-      let failures = 0;
-      const worker = async () => {
-        while (next < missing.length) {
-          const question = missing[next++];
-          try {
-            const translated = await api.post(`/questions/${question.id}/translations/generate`);
-            setBank((currentBank) => ({ ...currentBank, items: currentBank.items.map((item) => item.id === translated.id ? translated : item) }));
-          } catch {
-            failures += 1;
-          }
-          done += 1;
-          setTranslationProgress({ done, total: missing.length, message: failures ? `${failures} failed so far` : "Translating saved questions…" });
-        }
-      };
-      await Promise.all(Array.from({ length: Math.min(3, missing.length) }, worker));
-      setTranslationProgress({ done, total: missing.length, message: failures ? `${failures} question(s) failed; retry individually after checking backend translation settings.` : "All saved questions translated." });
-    } catch (err) {
-      setTranslationError(err.message || "Could not load the saved question bank.");
-    }
-  };
+  const { language } = useI18n();
 
   const chosen = useMemo(
     () => new Set(paper.filter((q) => q.kind === "bank").map((q) => q.id)),
@@ -664,19 +606,11 @@ function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
         </p>
       )}
 
-      {translationError && <p className="border-b px-4 py-2 text-xs text-red-700" role="alert">{translationError}</p>}
       {rows.length > 0 && (
         <p className="border-b px-4 py-2 text-[10px]" style={{ color: COLORS.inkMuted, borderColor: COLORS.border }}>
-          Translate all saved questions to prepare Hindi, Marathi, Kannada, and Gujarati versions. OpenAI receives question text and answer options; saved translations remain in the question bank.
+          Question previews follow the language selected in the dashboard header. Saved translations are shown when available.
         </p>
       )}
-      <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2" style={{ borderColor: COLORS.border }}>
-        <Button variant="secondary" disabled={!!working || !!translationProgress && translationProgress.done < translationProgress.total} onClick={translateAllSaved}>
-          {translationProgress && translationProgress.done < translationProgress.total ? <Loader2 className="h-3 w-3 animate-spin" /> : <Languages className="h-3 w-3" />}
-          Translate all saved questions
-        </Button>
-        {translationProgress && <span className="text-[10px]" role="status">{translationProgress.done}/{translationProgress.total}: {translationProgress.message}</span>}
-      </div>
       {loading ? (
         <div className="flex items-center justify-center gap-2 py-12 text-xs" style={{ color: COLORS.inkMuted }}>
           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> Loading the bank…
@@ -706,7 +640,7 @@ function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
                 style={{ borderColor: COLORS.border }}
               >
                 <div className="min-w-0 flex-1">
-                  <p className="line-clamp-2 text-xs">{question.prompt}</p>
+                  <p className="line-clamp-2 text-xs" lang={language}>{language === "en" ? question.prompt : question.translations?.[language]?.prompt || question.prompt}</p>
                   <div className="mt-1 flex flex-wrap items-center gap-1.5">
                     <span className="flex items-center gap-1 text-[10px]" style={{ color: COLORS.inkMuted }}>
                       <Icon className="h-3 w-3" aria-hidden="true" />
@@ -738,10 +672,6 @@ function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
                   )}
                 </div>
                 <div className="flex shrink-0 flex-col gap-1.5">
-                  <Button variant="secondary" disabled={!!working} onClick={() => generateTranslations(question)} title="Send this question to OpenAI for translation; the saved versions stay in your question bank.">
-                    {working === `translate-${question.id}` ? <Loader2 className="h-3 w-3 animate-spin" /> : <Languages className="h-3 w-3" />}
-                    {question.translations && Object.keys(question.translations).length === 4 ? "Refresh translations" : "Translate"}
-                  </Button>
                   <Button variant={added ? "secondary" : "primary"} onClick={() => onAdd(question, added)}>
                     {added ? <><X className="h-3 w-3" /> Remove</> : <><Plus className="h-3 w-3" /> Add</>}
                   </Button>
