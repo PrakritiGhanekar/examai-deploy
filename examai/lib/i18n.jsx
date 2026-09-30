@@ -173,10 +173,11 @@ export function useI18n() {
   return useContext(LanguageContext) || { language: "en", setLanguage: () => {}, t: (key) => en[key] || key };
 }
 
-export function LanguageSelect({ className = "" }) {
+export function LanguageSelect({ className = "", showLabel = false }) {
   const { language, setLanguage, t } = useI18n();
   return (
     <label className={`inline-flex items-center gap-2 text-xs ${className}`}>
+      {showLabel && <span className="whitespace-nowrap font-medium text-[#616161]">Language</span>}
       <span className="sr-only">{t("Select language")}</span>
       <select
         aria-label={t("Select language")}

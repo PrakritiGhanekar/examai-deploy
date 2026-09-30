@@ -48,7 +48,7 @@ export default function QuestionTranslationManager() {
     language === "en" || Boolean(question.translations?.[language]?.prompt)
   ).length;
 
-  const translateAll = async () => {
+  const translateAll = useCallback(async () => {
     const pending = questions.filter(missingTranslations);
     if (!pending.length) {
       setProgress({ done: 0, total: 0, failures: 0, complete: true });
@@ -73,7 +73,7 @@ export default function QuestionTranslationManager() {
     };
     await Promise.all(Array.from({ length: Math.min(3, pending.length) }, worker));
     setProgress({ done, total: pending.length, failures, complete: true });
-  };
+  }, [questions]);
 
   const selected = LANGUAGES.find((item) => item.code === language) || LANGUAGES[0];
 
