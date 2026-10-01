@@ -36,7 +36,7 @@ import {
 } from "lucide-react";
 
 import { api, useApiData } from "../../lib/api";
-import { LanguageSelect } from "../../lib/i18n";
+import { LanguageSelect, useI18n } from "../../lib/i18n";
 import { COLORS, STATUS, scoreBandIndex, suspicionBand } from "../../lib/theme";
 import {
   Avatar,
@@ -648,6 +648,8 @@ export default function ExaminerWorkspace({
   const [openSession, setOpenSession] = useState(null);
   const [notice, setNotice] = useState(null);
   const [deepLinkUsed, setDeepLinkUsed] = useState(!initialAnswerId);
+  const { t: tPortal } = useI18n();
+  const localizedTabs = TABS.map((tb) => ({ ...tb, label: tPortal(tb.label) }));
 
   const overview = useApiData("/dashboard/examiner", { fallback: data?.overview ?? null });
   const exams = useApiData("/dashboard/examiner/exams", { fallback: data?.exams ?? null });
@@ -809,13 +811,13 @@ export default function ExaminerWorkspace({
             <div>
               <p className="text-sm font-semibold leading-tight">ExamAI</p>
               <p className="text-[11px] leading-tight" style={{ color: COLORS.inkMuted }}>
-                Examiner portal
+                tPortal("Examiner portal")
               </p>
             </div>
           </div>
 
           <nav className="hidden items-center gap-1 md:flex">
-            {TABS.map(({ key, label, icon: Icon }) => (
+            {localizedTabs.map(({ key, label, icon: Icon }) => (
               <button
                 key={key}
                 onClick={() => setTab(key)}
@@ -849,7 +851,7 @@ export default function ExaminerWorkspace({
 
           <div className="flex items-center gap-3">
             <LanguageSelect showLabel />
-            <button onClick={() => setTab("translations")} className="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-[#6264A7] px-2.5 text-[11px] font-medium text-white hover:bg-[#50528F] sm:px-3 sm:text-xs" title="Open saved question translations"><Languages className="h-3.5 w-3.5" /><span className="hidden sm:inline">Translate all saved questions</span></button>
+            <button onClick={() => setTab("translations")} className="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-[#6264A7] px-2.5 text-[11px] font-medium text-white hover:bg-[#50528F] sm:px-3 sm:text-xs" title="Open saved question translations"><Languages className="h-3.5 w-3.5" /><span className="hidden sm:inline">{tPortal("Translate all saved questions")}</span></button>
             <span className="hidden text-xs sm:inline" style={{ color: COLORS.inkMuted }}>
               {user?.name}
             </span>
