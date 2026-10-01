@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Languages, Loader2, RefreshCw } from "lucide-react";
+import { Loader2, RefreshCw } from "lucide-react";
 import { api } from "../../lib/api";
 import { LANGUAGES, useI18n } from "../../lib/i18n";
 
@@ -9,10 +9,7 @@ const EXTRA_LANGUAGES = LANGUAGES.filter((item) => item.code !== "en");
 
 function missingTranslations(question) {
   const saved = question.translations || {};
-  const optionIds = (question.options || []).map((option) => String(option.id));
-  return EXTRA_LANGUAGES.some(({ code }) =>
-    !saved[code]?.prompt || optionIds.some((id) => !saved[code]?.options?.[id])
-  );
+  return EXTRA_LANGUAGES.some(({ code }) => !saved[code]?.prompt);
 }
 
 export default function QuestionTranslationManager() {
@@ -65,16 +62,15 @@ export default function QuestionTranslationManager() {
           <button onClick={loadQuestions} disabled={refreshing} className="inline-flex min-h-10 items-center gap-2 rounded-md border border-[#E1E1E1] bg-white px-3 text-xs hover:bg-gray-50 disabled:opacity-50">
             {refreshing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />} Refresh bank
           </button>
-          <button disabled title="Waiting for a no-API translation source" className="inline-flex min-h-10 items-center gap-2 rounded-md bg-[#E5E5EB] px-3 text-xs font-medium text-[#55556A]">
-            <Languages className="h-3.5 w-3.5" /> Translate all saved questions
-          </button>
         </div>
       </div>
 
       {error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">{error}</p>}
-      <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-        {missingCount ? `${missingCount} of ${questions.length} questions still need translations. Bulk translation is paused because you requested no translation API; no external translation has been run.` : "All saved questions have their translations."}
-      </p>
+      {missingCount > 0 && (
+        <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+          {missingCount} of {questions.length} questions still need translations (prompts only — options stay in English).
+        </p>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E1E1E1] bg-white px-4 py-3 text-xs">
         <p>Preview language: <strong>{selected.native}</strong> · {readyInLanguage} of {questions.length} questions translated</p>

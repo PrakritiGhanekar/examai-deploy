@@ -108,7 +108,6 @@ const TABS = [
   { key: "create", label: "Create exam", icon: PenSquare },
   { key: "publish", label: "Publish", icon: Rocket },
   { key: "queue", label: "Grading queue", icon: ClipboardList },
-  { key: "translations", label: "Translations", icon: Languages },
 ];
 
 const EMPTY_OVERVIEW_METRICS = {
@@ -811,7 +810,7 @@ export default function ExaminerWorkspace({
             <div>
               <p className="text-sm font-semibold leading-tight">ExamAI</p>
               <p className="text-[11px] leading-tight" style={{ color: COLORS.inkMuted }}>
-                tPortal("Examiner portal")
+                {tPortal("Examiner portal")}
               </p>
             </div>
           </div>
@@ -851,7 +850,6 @@ export default function ExaminerWorkspace({
 
           <div className="flex items-center gap-3">
             <LanguageSelect showLabel />
-            <button onClick={() => setTab("translations")} className="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-[#6264A7] px-2.5 text-[11px] font-medium text-white hover:bg-[#50528F] sm:px-3 sm:text-xs" title="Open saved question translations"><Languages className="h-3.5 w-3.5" /><span className="hidden sm:inline">{tPortal("Translate all saved questions")}</span></button>
             <span className="hidden text-xs sm:inline" style={{ color: COLORS.inkMuted }}>
               {user?.name}
             </span>
@@ -886,13 +884,14 @@ export default function ExaminerWorkspace({
               overview.reload();
             }}
           />
+          <div className="mt-12 pt-8 border-t border-[#E1E1E1]"><QuestionTranslationManager /></div>
         </div>
 
-        {failure && tab !== "create" && tab !== "translations" ? (
+        {failure && tab !== "create" ? (
           <div hidden={tab === "create"}>
             <Failed message={failure} onRetry={refreshAfterMarking} />
           </div>
-        ) : firstLoad && tab !== "create" && tab !== "translations" ? (
+        ) : firstLoad && tab !== "create" ? (
           <div hidden={tab === "create"}>
             <Loading label="Loading your dashboard…" />
           </div>
@@ -921,7 +920,7 @@ export default function ExaminerWorkspace({
             {tab === "queue" && (
               <QueueTab queue={queueItems} onOpenSession={setOpenSession} />
             )}
-            {tab === "translations" && <QuestionTranslationManager />}
+            
           </>
         )}
       </main>
