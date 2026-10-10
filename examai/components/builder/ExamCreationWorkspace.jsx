@@ -606,11 +606,7 @@ function QuestionBank({ settings, paper, onAdd, onBulkAdd, onNotice }) {
         </p>
       )}
 
-      {rows.length > 0 && (
-        <p className="border-b px-4 py-2 text-[10px]" style={{ color: COLORS.inkMuted, borderColor: COLORS.border }}>
-          Question previews follow the language selected in the dashboard header. Saved translations are shown when available.
-        </p>
-      )}
+
       {loading ? (
         <div className="flex items-center justify-center gap-2 py-12 text-xs" style={{ color: COLORS.inkMuted }}>
           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> Loading the bank…
